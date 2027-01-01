@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -365,7 +366,7 @@ private fun MoltRecoveryRow(
                 )
                 job.sourceIdentity?.let(::parseMoltVolumeIdentity)?.let { group ->
                     Text(
-                        stringResource(R.string.low_space_zip_split_recovery, group.inodes.size, File(job.archivePath).name),
+                        pluralStringResource(R.plurals.low_space_zip_split_recovery, group.inodes.size, group.inodes.size, File(job.archivePath).name),
                         style = MaterialTheme.typography.bodySmall
                     )
                 }

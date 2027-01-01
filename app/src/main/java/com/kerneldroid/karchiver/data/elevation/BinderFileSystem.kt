@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.elevation
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
@@ -88,7 +89,7 @@ internal class BinderFileSystem(
     private fun releaseLocked() {
         val previous = active ?: return
         active = null
-        runCatching { unbind(previous.args, previous.connection) }
+        bestEffort { unbind(previous.args, previous.connection) }
     }
 
     private suspend fun acquire(expected: Broker?): Binding? = mutex.withLock {
@@ -120,7 +121,7 @@ internal class BinderFileSystem(
             }
             Binding(owner, args, connection, service).also { active = it }
         } finally {
-            if (active?.connection !== connection) runCatching { unbind(args, connection) }
+            if (active?.connection !== connection) bestEffort { unbind(args, connection) }
         }
     }
 
@@ -247,7 +248,7 @@ internal class BinderFileSystem(
                 }
             }
         } catch (e: CancellationException) {
-            runCatching { opened?.close() }
+            bestEffort { opened?.close() }
             throw e
         }
     }
@@ -280,7 +281,7 @@ internal class DirectoryListing(
 
 internal fun validateFd(pfd: ParcelFileDescriptor?): ParcelFileDescriptor? {
     if (pfd == null || pfd.fd > 0) return pfd
-    runCatching { pfd.close() }
+    bestEffort { pfd.close() }
     return null
 }
 

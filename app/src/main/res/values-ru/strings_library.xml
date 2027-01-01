@@ -22,12 +22,9 @@
 <string name="library_drawer_guide_prompt_body">Показать быстрый анимированный гайд по вкладкам меню и избранному?</string>
 <string name="library_drawer_guide_start">Начать гайд</string>
 <string name="library_drawer_guide_skip">Пропустить</string>
-<string name="library_drawer_guide_badge_remove">Убрать вкладку</string>
-<string name="library_drawer_guide_badge_add">Добавить вкладку</string>
     <string name="library_progress_status">%1$s • %2$d%%</string>
     <string name="library_recents_title">Недавние</string>
     <string name="library_desc_back">Назад</string>
-    <string name="library_desc_rescan">Обновить</string>
     <string name="library_recents_scanning_storage">Сканирование хранилища…</string>
     <string name="library_recents_folder">Папка</string>
     <string name="library_recents_file">Файл</string>
@@ -42,8 +39,6 @@
     <string name="library_history_filter_all">Все</string>
     <string name="library_history_filter_folders">Папки</string>
     <string name="library_history_filter_files">Файлы</string>
-    <string name="library_desc_newest_first">Сначала новые</string>
-    <string name="library_desc_oldest_first">Сначала старые</string>
     <string name="library_open_in_folder">Открыть в папке</string>
     <string name="library_file_location_unavailable">Файл отсутствует или его папка недоступна</string>
     <string name="library_file_highlighted">Подсвеченный файл</string>
@@ -143,14 +138,11 @@
         <item quantity="other">%1$d элементов</item>
     </plurals>
     <plurals name="library_trash_empty_text">
-        <item quantity="one">Безвозвратно удалить 1 элемент? Это действие нельзя отменить.</item>
+        <item quantity="one">Безвозвратно удалить %1$d элемент? Это действие нельзя отменить.</item>
         <item quantity="few">Безвозвратно удалить все %1$d элемента? Это действие нельзя отменить.</item>
         <item quantity="many">Безвозвратно удалить все %1$d элементов? Это действие нельзя отменить.</item>
         <item quantity="other">Безвозвратно удалить все %1$d элементов? Это действие нельзя отменить.</item>
     </plurals>
-    <string name="library_native_fallback_title">Ограниченный режим</string>
-    <string name="library_native_fallback_message">Нативный архивный движок не загрузился, поэтому KArchiver перешёл на ограниченный встроенный резерв. Он создаёт и открывает только обычные ZIP-архивы, а архивы с паролем не поддерживаются.</string>
-    <string name="library_native_fallback_ok">Понятно</string>
     <string name="library_recents_filter_archives">Все архивы</string>
     <string name="library_recents_filter_today">Сегодня</string>
     <string name="library_recents_filter_apks">APK</string>
@@ -161,7 +153,7 @@
     <string name="library_trash_filter_missing">Потерянные</string>
     <string name="library_history_filter_frequent">Частые</string>
     <plurals name="library_history_paths_copied">
-        <item quantity="one">Путь скопирован</item>
+        <item quantity="one">Скопирован %1$d путь</item>
         <item quantity="few">Скопировано %1$d пути</item>
         <item quantity="many">Скопировано %1$d путей</item>
         <item quantity="other">Скопировано %1$d путей</item>

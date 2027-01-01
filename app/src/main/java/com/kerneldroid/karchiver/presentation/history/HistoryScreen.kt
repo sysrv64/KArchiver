@@ -483,7 +483,7 @@ fun HistoryScreen(
                             horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val chipMod = compactChipModifier(compact)
+                            val chipMod = Modifier.compactChipModifier(compact)
                             val chipStyle = compactChipTextStyle(compact)
                             FilterChip(
                                 modifier = chipMod,

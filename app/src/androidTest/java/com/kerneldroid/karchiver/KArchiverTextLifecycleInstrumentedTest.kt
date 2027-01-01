@@ -321,7 +321,7 @@ class KArchiverTextLifecycleInstrumentedTest {
             var before: Activity? = null
             scenario.onActivity { activity ->
                 before = activity
-                setText(AnnotatedString("draft typed just before recreation"))
+                assertTrue(setText(AnnotatedString("draft typed just before recreation")))
                 activity.recreate()
             }
             waitFor { textActivities().any { it !== before && !it.isFinishing && !it.isDestroyed } }
@@ -355,7 +355,7 @@ class KArchiverTextLifecycleInstrumentedTest {
                     if (scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED) {
                         true
                     } else {
-                        runCatching { compose.waitForIdle() }
+                        try { compose.waitForIdle() } catch (_: Exception) {}
                         scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED
                     }
                 }

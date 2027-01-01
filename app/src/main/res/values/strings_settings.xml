@@ -39,7 +39,6 @@
     <string name="settings_seed_orange">Orange</string>
 
     <string name="settings_section_sorting_view">Sorting and view</string>
-    <string name="settings_section_behaviour">Behaviour</string>
     <string name="settings_default_sort">Default sort</string>
     <string name="settings_folders_first">Folders first</string>
     <string name="settings_folders_first_subtitle">Always list folders above files, no matter the sort order.</string>
@@ -58,9 +57,6 @@
     <string name="settings_confirm_delete_subtitle">Ask for confirmation before deleting files and folders.</string>
     <string name="settings_see_devices">See devices in UI</string>
     <string name="settings_see_devices_subtitle">Show connected drives with used space in the navigation bar.</string>
-    <string name="settings_rar_support">RAR support</string>
-    <string name="settings_rar_subtitle_rw">Read and write. Packing unlocked.</string>
-    <string name="settings_rar_subtitle_ro">Read-only. Hold this row 5 seconds to unlock RAR packing.</string>
     <string name="settings_quote_paths">Quote copied paths</string>
     <string name="settings_quote_paths_subtitle">Wrap copied paths in single quotes, like \'/sdcard/file.txt\', for shell scripts and Termux.</string>
 
@@ -83,9 +79,6 @@
     <string name="settings_elevation_dialog_note">Shell-backed Shizuku or Nightzuku cannot open app-private data (SELinux policy). Root-backed modes and Root see everything.</string>
     <string name="settings_elevation_request">Request</string>
     <string name="settings_elevation_recheck">Recheck</string>
-    <string name="settings_browse_system_paths">Browse system paths</string>
-    <string name="settings_browse_system_paths_subtitle">Off by default. Lets you go above internal storage to /, /data, /data/data, /vendor and other users. /data and app data need Root; Shizuku can only read some system paths.</string>
-
     <string name="settings_root_not_checked">Not checked</string>
     <string name="settings_nightzuku_user_service_disabled">Allow Privileged UserService for KArchiver in Nightzuku</string>
     <string name="settings_status_ready">Ready</string>
@@ -110,9 +103,6 @@
     <string name="settings_scope_exclude_search_subtitle">Skip privileged Root, Shizuku, and Nightzuku paths during search so they do not clutter results.</string>
 
     <string name="settings_about_android">Android 8.0 or newer</string>
-    <string name="settings_about_version">KArchiver %1$s</string>
-    <string name="settings_about_license">Application GPL-3.0-only, Rust core Apache-2.0</string>
-    <string name="settings_license">License</string>
     <string name="settings_section_diagnostics">Diagnostics</string>
     <string name="settings_log_collecting">Collecting logs…</string>
     <string name="settings_log_save">Save logs to Downloads/KArchiver</string>
@@ -158,14 +148,12 @@
     <string name="settings_section_language">Language</string>
     <string name="settings_section_browsing">Browsing and display</string>
     <string name="settings_section_safety_clipboard">Safety and clipboard</string>
-    <string name="settings_section_formats">Formats</string>
     <string name="settings_section_search_scope">Search scope</string>
     <string name="settings_section_search_limits">Matching and limits</string>
     <string name="settings_section_access_mode">Access mode</string>
     <string name="settings_section_granted_folders">Granted folders</string>
     <string name="settings_section_removable_drives">Removable drives</string>
     <string name="settings_section_privileged_access">Privileged access</string>
-    <string name="settings_section_application">Application</string>
     <string name="settings_apk_svg_previews">Glimpse</string>
     <string name="settings_apk_svg_previews_subtitle">Load app icons for APK/APKS/APKM/XAPK packages, Android/data and Android/obb app folders, and previews for SVG files.</string>
     <string name="settings_section_interface">Interface</string>

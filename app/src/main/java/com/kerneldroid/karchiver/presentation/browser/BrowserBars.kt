@@ -357,13 +357,13 @@ internal fun SelectionTopBar(
 @Composable
 internal fun Breadcrumbs(
     current: File,
+    modifier: Modifier = Modifier,
     volumes: List<AppVolume> = emptyList(),
     systemBrowsing: Boolean = false,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onNavigate: (File) -> Unit,
-    onOpenVolumes: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onOpenVolumes: () -> Unit = {}
 ) {
     val systemLabel = stringResource(R.string.browser_system)
     val internalStorageLabel = stringResource(R.string.browser_internal_storage)
@@ -668,8 +668,8 @@ internal fun FolderPullInfoCard(
     isCalculatingSize: Boolean,
     skipped: Int,
     limited: Boolean,
-    lastMeasuredBytes: Long? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    lastMeasuredBytes: Long? = null
 ) {
     val (folderCount, fileCount, archiveCount) = remember(items) {
         var folders = 0

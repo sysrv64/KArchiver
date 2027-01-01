@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.storage
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
@@ -652,7 +653,7 @@ object SafFs {
                 val tempDocId = try {
                     DocumentsContract.getDocumentId(tempUri)
                 } catch (_: Exception) {
-                    runCatching { DocumentsContract.deleteDocument(resolver, tempUri) }
+                    bestEffort { DocumentsContract.deleteDocument(resolver, tempUri) }
                     return false
                 }
                 val tempDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, tempDocId)
@@ -680,9 +681,9 @@ object SafFs {
                     true
                 } finally {
                     if (published) {
-                        backupUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+                        backupUri?.let { bestEffort { DocumentsContract.deleteDocument(resolver, it) } }
                     } else {
-                        stagedUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+                        stagedUri?.let { bestEffort { DocumentsContract.deleteDocument(resolver, it) } }
                         backupUri?.let {
                             val restored = runCatching { DocumentsContract.renameDocument(resolver, it, restoreName) }.getOrNull()
                             if (restored == null || getDisplayName(context, restored) != restoreName) {
@@ -731,9 +732,9 @@ object SafFs {
                     true
                 } finally {
                     if (published) {
-                        backupUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+                        backupUri?.let { bestEffort { DocumentsContract.deleteDocument(resolver, it) } }
                     } else {
-                        stagedUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+                        stagedUri?.let { bestEffort { DocumentsContract.deleteDocument(resolver, it) } }
                         backupUri?.let {
                             val restored = runCatching { DocumentsContract.renameDocument(resolver, it, restoreName) }.getOrNull()
                             if (restored == null || getDisplayName(context, restored) != restoreName) {

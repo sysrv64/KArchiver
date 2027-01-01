@@ -95,6 +95,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -108,6 +110,7 @@ import com.kerneldroid.karchiver.data.safeFileProviderUri
 import com.kerneldroid.karchiver.data.ShareStaging
 import com.kerneldroid.karchiver.data.canStageForExternal
 import androidx.core.graphics.drawable.toBitmap
+import androidx.core.net.toUri
 import com.kerneldroid.karchiver.presentation.components.AdaptiveActionSurface
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
@@ -128,7 +131,6 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -207,7 +209,7 @@ fun FileOverflowMenu(
                                     filled = false
                                 )
                             },
-                            onClick = { onDismiss(); onAddFavorites?.invoke() }
+                            onClick = { onDismiss(); onAddFavorites.invoke() }
                         )
                         FavoriteSelectionState.ALL -> DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_remove_favorite)) },
@@ -220,7 +222,7 @@ fun FileOverflowMenu(
                                     filled = true
                                 )
                             },
-                            onClick = { onDismiss(); onRemoveFavorites?.invoke() }
+                            onClick = { onDismiss(); onRemoveFavorites.invoke() }
                         )
                         FavoriteSelectionState.MIXED -> DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_favorites_menu)) },
@@ -236,7 +238,6 @@ fun FileOverflowMenu(
                             trailingIcon = { Icon(AppSymbols.ChevronRight, null, Modifier.size(20.dp)) },
                             onClick = { showFavSubmenu = true }
                         )
-                        null -> {}
                     }
                 }
             }
@@ -305,7 +306,7 @@ fun FileOverflowMenu(
                     onClick = {
                         showFavSubmenu = false
                         onDismiss()
-                        onAddFavorites?.invoke()
+                        onAddFavorites.invoke()
                     }
                 )
                 DropdownMenuItem(
@@ -322,7 +323,7 @@ fun FileOverflowMenu(
                     onClick = {
                         showFavSubmenu = false
                         onDismiss()
-                        onRemoveFavorites?.invoke()
+                        onRemoveFavorites.invoke()
                     }
                 )
                 if (onInvertFavorites != null) {
@@ -604,6 +605,7 @@ fun PropertiesSheet(
     val checksumScope = rememberCoroutineScope()
     val sheetSnackbarHostState = remember(target) { SnackbarHostState() }
     val context = LocalContext.current
+    val resources = LocalResources.current
     LaunchedEffect(target, reloadTick) {
         props = withContext(Dispatchers.IO) { runCatching { target.load() }.getOrNull() }
         loaded = true
@@ -676,7 +678,7 @@ fun PropertiesSheet(
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.browser_modified), style = MaterialTheme.typography.titleSmall)
                     Text(
-                        SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(p.modified)),
+                        SimpleDateFormat("d MMM yyyy, HH:mm", LocalConfiguration.current.locales[0]).format(Date(p.modified)),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -753,7 +755,7 @@ fun PropertiesSheet(
                                         }
                                         checksumScope.launch {
                                             sheetSnackbarHostState.showSnackbar(
-                                                if (result.isSuccess) context.getString(R.string.browser_permissions_updated)
+                                                if (result.isSuccess) resources.getString(R.string.browser_permissions_updated)
                                                 else formatMutationFailure(
                                                     context,
                                                     R.string.browser_could_not_set_permissions,
@@ -1026,7 +1028,7 @@ fun PropertiesSheet(
                                 reloadTick++
                                 checksumScope.launch {
                                     sheetSnackbarHostState.showSnackbar(
-                                        context.getString(R.string.browser_renamed_to, name)
+                                        resources.getString(R.string.browser_renamed_to, name)
                                     )
                                 }
                             } else {
@@ -1111,7 +1113,7 @@ fun PropertiesSheet(
                         if (result.isSuccess) reloadTick++
                         checksumScope.launch {
                             sheetSnackbarHostState.showSnackbar(
-                                if (result.isSuccess) context.getString(R.string.browser_date_updated)
+                                if (result.isSuccess) resources.getString(R.string.browser_date_updated)
                                 else formatMutationFailure(
                                     context,
                                     R.string.browser_could_not_change_date,
@@ -1399,7 +1401,7 @@ fun launchOpenWith(
         if (needsInstallPermission(context, file, mime, app)) {
             val settings = Intent(
                 android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                android.net.Uri.parse("package:${context.packageName}")
+                "package:${context.packageName}".toUri()
             )
             if (context !is android.app.Activity) settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(settings)

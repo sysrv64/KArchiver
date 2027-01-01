@@ -1,7 +1,7 @@
 package com.kerneldroid.karchiver.ui.theme
 
 import android.app.Activity
-import android.graphics.drawable.ColorDrawable
+import androidx.core.graphics.drawable.toDrawable
 import android.os.Build
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
@@ -94,7 +94,7 @@ fun KArchiverTheme(
         val surfaceArgb = colorScheme.surface.toArgb()
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
-            window.setBackgroundDrawable(ColorDrawable(surfaceArgb))
+            window.setBackgroundDrawable(surfaceArgb.toDrawable())
             val insetsController = WindowCompat.getInsetsController(window, view)
             insetsController.isAppearanceLightStatusBars = !darkTheme
             insetsController.isAppearanceLightNavigationBars = !darkTheme

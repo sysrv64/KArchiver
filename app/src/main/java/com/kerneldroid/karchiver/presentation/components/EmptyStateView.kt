@@ -94,9 +94,9 @@ val SearchOffVector: ImageVector by lazy(LazyThreadSafetyMode.NONE) {
 fun EmptyStateView(
     symbol: AppSymbol,
     title: String,
+    modifier: Modifier = Modifier,
     subtitle: String? = null,
-    filled: Boolean = false,
-    modifier: Modifier = Modifier
+    filled: Boolean = false
 ) {
     EmptyStateLayout(
         title = title,
@@ -117,8 +117,8 @@ fun EmptyStateView(
 fun EmptyStateView(
     imageVector: ImageVector,
     title: String,
-    subtitle: String? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subtitle: String? = null
 ) {
     EmptyStateLayout(
         title = title,

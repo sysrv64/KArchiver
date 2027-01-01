@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.watch
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.os.Build
 import android.os.FileObserver
 import java.io.File
@@ -34,14 +35,14 @@ class DirectoryWatcher(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 object : FileObserver(dir, MASK) {
                     override fun onEvent(event: Int, name: String?) {
-                        runCatching { onChange() }
+                        bestEffort { onChange() }
                     }
                 }
             } else {
                 @Suppress("DEPRECATION")
                 object : FileObserver(path, MASK) {
                     override fun onEvent(event: Int, name: String?) {
-                        runCatching { onChange() }
+                        bestEffort { onChange() }
                     }
                 }
             }
@@ -56,7 +57,7 @@ class DirectoryWatcher(
     }
 
     fun stop() {
-        observer?.let { runCatching { it.stopWatching() } }
+        observer?.let { bestEffort { it.stopWatching() } }
         observer = null
         directory = null
     }

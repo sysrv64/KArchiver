@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data
 
+import androidx.core.net.toUri
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
@@ -66,12 +67,10 @@ object IncomingUriResolver {
         context: Context
     ): Boolean {
         if (isInsideAppDataDir(file, context.dataDir)) return true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            val deviceProtectedDataDir = runCatching {
-                context.createDeviceProtectedStorageContext().dataDir
-            }.getOrNull()
-            if (isInsideAppDataDir(file, deviceProtectedDataDir)) return true
-        }
+        val deviceProtectedDataDir = runCatching {
+            context.createDeviceProtectedStorageContext().dataDir
+        }.getOrNull()
+        if (isInsideAppDataDir(file, deviceProtectedDataDir)) return true
         return false
     }
 
@@ -218,7 +217,7 @@ object IncomingUriResolver {
                         "content://downloads/all_downloads"
                     )
                     for (prefix in prefixes) {
-                        val contentUri = ContentUris.withAppendedId(Uri.parse(prefix), numericId)
+                        val contentUri = ContentUris.withAppendedId(prefix.toUri(), numericId)
                         resolveMediaDataColumn(context.contentResolver, contentUri, null, null)?.let { return it }
                     }
                 }
@@ -321,7 +320,7 @@ object IncomingUriResolver {
         if (rawPath.split('/').any { it == ".." }) return null
         val candidates = ArrayList<File>()
 
-        if (rawPath.startsWith("/storage/") || rawPath.startsWith("/sdcard/")) {
+        if (rawPath.startsWith("/storage/") || rawPath.startsWith("${StoragePathAliases.LEGACY_EXTERNAL}/")) {
             candidates.add(File(rawPath))
         }
 
@@ -396,12 +395,12 @@ object IncomingUriResolver {
             } ?: false
             out.takeIf { ready }
         } finally {
-            if (!ready) runCatching { deleteSingle(dir) }
+            if (!ready) bestEffort { deleteSingle(dir) }
         }
     }.getOrNull()
 
     internal fun stagingBudget(dir: File): Long {
-        val available = dir.usableSpace
+        val available = availableStorageBytes(dir)
         // Some storage implementations cannot report available bytes. Keep a
         // finite ceiling in that case, and retain 16 MiB for normal app I/O.
         return if (available <= 0L) MAX_CACHE_COPY_BYTES
@@ -465,7 +464,7 @@ object IncomingUriResolver {
         } catch (_: Exception) {
             false
         } finally {
-            if (created && !ready) runCatching { out.delete() }
+            if (created && !ready) bestEffort { out.delete() }
         }
     }
 

@@ -6,6 +6,7 @@
 
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.content.ClipData
 import android.net.Uri
 import android.view.View
@@ -400,7 +401,7 @@ private fun rememberUriDropTarget(
                 if (uris.isEmpty()) return false
                 val activity = findHostActivity(context)
                 val dropPermissions = runCatching { activity?.requestDragAndDropPermissions(androidEvent) }.getOrNull()
-                val release = { runCatching { dropPermissions?.release() }; Unit }
+                val release = { bestEffort { dropPermissions?.release() } }
                 return try {
                     latestOnDrop.value(uris, latestTargetDir.value, release)
                     true
@@ -610,7 +611,7 @@ internal fun FileList(
                         EmptyState(
                             query = state.query,
                             filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
-                            modifier = browserEmptyRowModifier(centeredEmptyHeight, 12.dp, if (headerContent != null) 8.dp else 0.dp)
+                            modifier = Modifier.browserEmptyRowModifier(centeredEmptyHeight, 12.dp, if (headerContent != null) 8.dp else 0.dp)
                                 .let { if (emptyMotion) it.animateItem(
                                     fadeInSpec = tween(BROWSER_EMPTY_MOTION_MILLIS),
                                     fadeOutSpec = tween(BROWSER_EMPTY_MOTION_MILLIS)
@@ -698,7 +699,7 @@ internal fun FileList(
                     EmptyState(
                         query = state.query,
                         filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
-                        modifier = browserEmptyRowModifier(centeredEmptyHeight, 8.dp,
+                        modifier = Modifier.browserEmptyRowModifier(centeredEmptyHeight, 8.dp,
                             if (headerContent != null) ListItemDefaults.SegmentedGap else 0.dp)
                             .let { if (emptyMotion) it.animateItem(
                                 fadeInSpec = tween(BROWSER_EMPTY_MOTION_MILLIS),
@@ -818,7 +819,7 @@ internal fun FileGrid(
                     EmptyState(
                         query = state.query,
                         filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
-                        modifier = browserEmptyRowModifier(centeredEmptyHeight, 12.dp, if (headerContent != null) 8.dp else 0.dp)
+                        modifier = Modifier.browserEmptyRowModifier(centeredEmptyHeight, 12.dp, if (headerContent != null) 8.dp else 0.dp)
                             .let { if (emptyMotion) it.animateItem(
                                 fadeInSpec = tween(BROWSER_EMPTY_MOTION_MILLIS),
                                 fadeOutSpec = tween(BROWSER_EMPTY_MOTION_MILLIS)
@@ -833,9 +834,9 @@ internal fun FileGrid(
 
 /** Keep a root empty illustration centered below its ordinary lazy header,
  * without replacing the scrolling host or clipping on a small viewport. */
-private fun browserEmptyRowModifier(centeredHeight: Dp?, topPadding: Dp, headerGap: Dp): Modifier =
-    if (centeredHeight == null) Modifier.fillMaxWidth().padding(vertical = 48.dp)
-    else Modifier.fillMaxWidth().heightIn(min = (centeredHeight - topPadding - headerGap).coerceAtLeast(0.dp))
+private fun Modifier.browserEmptyRowModifier(centeredHeight: Dp?, topPadding: Dp, headerGap: Dp): Modifier =
+    if (centeredHeight == null) fillMaxWidth().padding(vertical = 48.dp)
+    else fillMaxWidth().heightIn(min = (centeredHeight - topPadding - headerGap).coerceAtLeast(0.dp))
 
 @Composable
 internal fun ParentFolderRow(
@@ -898,8 +899,8 @@ internal fun ParentFolderRow(
 @Composable
 internal fun ParentFolderCard(
     onClick: () -> Unit,
-    equalShapes: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    equalShapes: Boolean = false
 ) {
     val compact = LocalCompactBrowserRows.current
     val shape = RoundedCornerShape(16.dp)
@@ -970,6 +971,7 @@ internal fun FileRow(
     index: Int,
     count: Int,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     favorite: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -977,8 +979,7 @@ internal fun FileRow(
     enableThumbnails: Boolean = true,
     equalShapes: Boolean = false,
     contextActions: FileContextActions? = null,
-    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val compact = LocalCompactBrowserRows.current
@@ -1095,7 +1096,7 @@ internal fun FileRow(
                     FileLeadingContent(
                         item = item,
                         tint = leadingTint,
-                        iconModifier = Modifier,
+                        modifier = Modifier,
                         enableThumbnails = enableThumbnails
                     )
                 }
@@ -1171,14 +1172,14 @@ internal fun FileRow(
 private fun FileGridCard(
     item: FileItem,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     favorite: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     enableThumbnails: Boolean = true,
     equalShapes: Boolean = false,
     contextActions: FileContextActions? = null,
-    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null
 ) {
     val compact = LocalCompactBrowserRows.current
     val context = LocalContext.current
@@ -1269,7 +1270,7 @@ private fun FileGridCard(
                 FileLeadingContent(
                     item = item,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    iconModifier = Modifier.size(if (compact) 24.dp else 26.dp),
+                    modifier = Modifier.size(if (compact) 24.dp else 26.dp),
                     enableThumbnails = enableThumbnails
                 )
             }
@@ -1316,8 +1317,8 @@ private fun FileGridCard(
 @Composable
 internal fun EmptyState(
     query: String,
-    filtered: Boolean = false,
-    modifier: Modifier = Modifier.fillMaxSize()
+    modifier: Modifier = Modifier,
+    filtered: Boolean = false
 ) {
     if (query.isNotBlank() || filtered) {
         EmptyStateView(
@@ -1449,7 +1450,7 @@ internal fun AccessIssueBanner(
 @Composable
 internal fun AccessBlockedState(
     issue: DirectoryAccessIssue,
-    modifier: Modifier = Modifier.fillMaxSize(),
+    modifier: Modifier = Modifier,
     inlineInList: Boolean = false,
     groupedWithParent: Boolean = false
 ) {
@@ -1461,7 +1462,7 @@ internal fun AccessBlockedState(
     } else {
         ListItemDefaults.segmentedShapes(index = 0, count = 1).shape
     }
-    val outerModifier = if (inlineInList) modifier else modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+    val outerModifier = if (inlineInList) modifier else modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 12.dp)
     Box(outerModifier, contentAlignment = if (inlineInList) Alignment.TopCenter else Alignment.Center) {
         Surface(
             shape = cardShape,

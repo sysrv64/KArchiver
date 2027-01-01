@@ -29,7 +29,7 @@ internal class FolderObservationCache<K>(
         }
         cache[key] = Cached(identity, observedAt, Previous(exact,
             observation.directoryHints.asSequence().take(FOLDER_SCAN_MEMORY_DIRS).toSet()))
-        while (cache.size > maxFolders.coerceAtLeast(1)) cache.entries.iterator().run { next(); remove() }
+        while (cache.size > maxFolders.coerceAtLeast(1)) cache.entries.iterator().run { next().let { remove() } }
     }
 
     @Synchronized fun clear() { cache.clear() }

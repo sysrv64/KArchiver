@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.os.Build
@@ -118,7 +119,7 @@ internal object InstalledAppIconLoader {
         if (drawable.intrinsicWidth > MAX_DRAWABLE_DIM || drawable.intrinsicHeight > MAX_DRAWABLE_DIM) {
             return null
         }
-        val bitmap = Bitmap.createBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, ICON_PX, ICON_PX)
         drawable.draw(canvas)

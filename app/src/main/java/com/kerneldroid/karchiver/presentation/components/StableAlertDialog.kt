@@ -1,6 +1,6 @@
 package com.kerneldroid.karchiver.presentation.components
 
-import android.graphics.drawable.ColorDrawable
+import androidx.core.graphics.drawable.toDrawable
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
@@ -117,7 +117,7 @@ internal fun FixedViewportDialogWindowEffect() {
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT
             )
-            window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+            window.setBackgroundDrawable(android.graphics.Color.TRANSPARENT.toDrawable())
             WindowCompat.setDecorFitsSystemWindows(window, false)
         }
         onDispose { }

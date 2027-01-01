@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data
 
+import androidx.core.net.toUri
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -105,7 +106,7 @@ class KArchiverTextBackend internal constructor(
                 }
             }
         } catch (e: CancellationException) {
-            opened?.pages?.let { runCatching { it.close() } }
+            opened?.pages?.let { bestEffort { it.close() } }
             opened?.bytes?.fill(0)
             throw e
         }
@@ -211,7 +212,7 @@ class KArchiverTextBackend internal constructor(
                     }
                 }
                 is TextDocumentSource.UriDocument -> {
-                    val uri = Uri.parse(source.uriString)
+                    val uri = source.uriString.toUri()
                     if (uri.authority.equals("${appContext.packageName}.provider", ignoreCase = true)) {
                         error("Internal provider URIs cannot be overwritten")
                     }
@@ -445,7 +446,7 @@ class KArchiverTextBackend internal constructor(
         val taskId = KArchiverTaskIdAllocator.next()
         val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
             if (cause is CancellationException) {
-                runCatching { RustBridge.cancelTask(taskId) }
+                bestEffort { RustBridge.cancelTask(taskId) }
             }
         }
         return try {
@@ -473,7 +474,7 @@ class KArchiverTextBackend internal constructor(
                                 nameHint = archive.name
                             )
                         } finally {
-                            runCatching { pfd.close() }
+                            bestEffort { pfd.close() }
                         }
                     } else {
                         val settings = settingsRepo.settings.first()
@@ -507,7 +508,7 @@ class KArchiverTextBackend internal constructor(
                                 maxBytes = MAX_TEXT_BYTES
                             )
                         } finally {
-                            runCatching { deleteSingle(stageDir) }
+                            bestEffort { deleteSingle(stageDir) }
                         }
                     }
                 }
@@ -556,7 +557,7 @@ class KArchiverTextBackend internal constructor(
                         }
                         TextInputPayload(staged.inputStream().use { ins -> readBoundedText(ins, st.size) })
                     } finally {
-                        runCatching { deleteSingle(stageDir) }
+                        bestEffort { deleteSingle(stageDir) }
                     }
                 }
             } else {
@@ -600,14 +601,14 @@ class KArchiverTextBackend internal constructor(
                 pages = payload.pages
             ).also { if (payload.pages != null) bytes.fill(0) }
         } catch (e: Throwable) {
-            payload.pages?.let { runCatching { it.close() } }
+            payload.pages?.let { bestEffort { it.close() } }
             bytes.fill(0)
             throw e
         }
     }
 
     private suspend fun loadUriDocument(source: TextDocumentSource.UriDocument): LoadedTextDocument {
-        val uri = Uri.parse(source.uriString)
+        val uri = source.uriString.toUri()
         val ownAuthority = "${appContext.packageName}.provider"
         val rawAuthority = uri.authority
         val authorityWithoutUser = rawAuthority?.substringAfterLast('@')
@@ -632,7 +633,7 @@ class KArchiverTextBackend internal constructor(
             if (wholeFile) ParcelFileDescriptor.AutoCloseInputStream(asset.parcelFileDescriptor)
             else asset.createInputStream()
         } catch (e: Exception) {
-            runCatching { asset.close() }
+            bestEffort { asset.close() }
             throw e
         }
         val payload = readTextForEditorCancellable(
@@ -653,7 +654,7 @@ class KArchiverTextBackend internal constructor(
                 pages = payload.pages
             ).also { if (payload.pages != null) bytes.fill(0) }
         } catch (e: Throwable) {
-            payload.pages?.let { runCatching { it.close() } }
+            payload.pages?.let { bestEffort { it.close() } }
             bytes.fill(0)
             throw e
         }
@@ -819,7 +820,7 @@ class KArchiverTextBackend internal constructor(
             committed = commitReplacement(staged, target)
             if (!committed) throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
         } finally {
-            if (!committed) runCatching { staged.delete() }
+            if (!committed) bestEffort { staged.delete() }
         }
         val expectedSha = ExternalLocalDocuments.sha256(bytes)
         val written = runCatching { pathIdentity(target.path) }.getOrNull()
@@ -872,10 +873,10 @@ class KArchiverTextBackend internal constructor(
             }
             hooks.afterProviderWrite()
         } catch (e: ExternalSaveException) {
-            runCatching { pfd.close() }
+            bestEffort { pfd.close() }
             throw e
         } catch (e: Exception) {
-            runCatching { pfd.close() }
+            bestEffort { pfd.close() }
             throw ExternalSaveException(
                 if (writeStarted) ExternalSaveException.Outcome.UNVERIFIED else ExternalSaveException.Outcome.NO_ACCESS,
                 e
@@ -1092,7 +1093,7 @@ class KArchiverTextBackend internal constructor(
             // Never retry a failed replacement by truncating the original.
             if (!moved) error("Could not replace document; use Save As")
         } finally {
-            if (!moved) runCatching { shizuku.deleteRecursively(listOf(tmp)) }
+            if (!moved) bestEffort { shizuku.deleteRecursively(listOf(tmp)) }
         }
     }
 
@@ -1106,7 +1107,7 @@ class KArchiverTextBackend internal constructor(
                 out.flush()
                 out.fd.sync()
             }
-            if (preservedMode != null) runCatching { Os.chmod(tmp.absolutePath, preservedMode) }
+            if (preservedMode != null) bestEffort { Os.chmod(tmp.absolutePath, preservedMode) }
         }
     }
 
@@ -1136,13 +1137,13 @@ class KArchiverTextBackend internal constructor(
             FileOutputStream(tmp).use { out ->
                 out.write(bytes)
                 out.flush()
-                runCatching { out.fd.sync() }
+                out.fd.sync()
             }
             if (preservedMode != null) {
-                runCatching { Os.chmod(tmp.absolutePath, preservedMode) }
+                bestEffort { Os.chmod(tmp.absolutePath, preservedMode) }
             }
         } catch (e: Throwable) {
-            runCatching { tmp.delete() }
+            bestEffort { tmp.delete() }
             throw e
         }
         return tmp
@@ -1176,7 +1177,7 @@ class KArchiverTextBackend internal constructor(
             return true
         }
         val pkg = appContext.packageName
-        if (canonicalPath.startsWith("/data/data/$pkg") ||
+        if (canonicalPath.startsWith("${StoragePathAliases.APP_DATA}/$pkg") ||
             Regex("^/data/user/\\d+/$pkg(/|$)").containsMatchIn(canonicalPath)
         ) {
             return true

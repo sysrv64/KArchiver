@@ -48,12 +48,12 @@ internal fun FavoriteDrawerIcon(
     Box(Modifier.size(24.dp).clip(RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
         val fallback: @Composable () -> Unit = {
             val file = remember(path) { File(path) }
-            if (knownDirectory) FolderIcon(file.name, tint) else {
+            if (knownDirectory) FolderIcon(file.name, tint = tint) else {
                 Icon(remember(file) { FormatRegistry.forExtension(file.extension).icon }, null, tint = tint)
             }
         }
         if (demoFolder) {
-            FolderIcon(path, tint)
+            FolderIcon(path, tint = tint)
         } else if (visible) {
             val readAccess = LocalGlimpseReadAccess.current
             key(path, revision, resumeRevision, readAccess) {

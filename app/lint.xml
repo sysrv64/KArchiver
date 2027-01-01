@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Intentionally kept in res/raw for README.md, prepare-showcase-assets.py, and ShowcaseScreenshotInstrumentedTest. -->
+    <issue id="UnusedResources">
+        <ignore path="src/main/res/raw/karchiver_expressive.svg" />
+    </issue>
+</lint>

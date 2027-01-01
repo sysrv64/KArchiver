@@ -5,12 +5,15 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
+import androidx.core.content.res.ResourcesCompat
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.SystemClock
 import android.util.TypedValue
+import com.kerneldroid.karchiver.data.availableStorageBytes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -128,7 +131,7 @@ internal object ApkIconLoader {
             if (!DrawableBudget(resources, zip, checkActive).allow(iconId)) return null
             checkActive()
             if (stamp != ApkPreviewStamp.read(apkFile)) return null
-            val drawable = resources.getDrawable(iconId, null)
+            val drawable = ResourcesCompat.getDrawable(resources, iconId, null) ?: return null
             checkActive()
             drawableToBoundedBitmap(drawable)
         }
@@ -155,7 +158,7 @@ internal object ApkIconLoader {
             stageLock.withLock {
                 val dir = File(context.cacheDir, "apk_icon_tmp")
                 if (!dir.isDirectory && !dir.mkdirs()) return null
-                val free = dir.usableSpace
+                val free = availableStorageBytes(dir)
                 if (free <= FREE_STAGE_RESERVE || base.size > free - FREE_STAGE_RESERVE) return null
                 val tmpApk = File.createTempFile("icon_", ".apk", dir)
                 try {
@@ -215,7 +218,7 @@ internal object ApkIconLoader {
             val longest = maxOf(raw.width, raw.height)
             val width = (raw.width.toLong() * ICON_PX / longest).toInt().coerceAtLeast(1)
             val height = (raw.height.toLong() * ICON_PX / longest).toInt().coerceAtLeast(1)
-            val icon = Bitmap.createBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
+            val icon = createBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(icon)
             val left = (ICON_PX - width) / 2
             val top = (ICON_PX - height) / 2
@@ -228,7 +231,7 @@ internal object ApkIconLoader {
     }
 
     private fun drawableToBoundedBitmap(drawable: Drawable): Bitmap {
-        val bitmap = Bitmap.createBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, ICON_PX, ICON_PX)
         drawable.draw(canvas)

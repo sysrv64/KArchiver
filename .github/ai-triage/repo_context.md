@@ -16,9 +16,9 @@
 ## Tech stack
 
 - **Languages / toolchains:**
-  - Kotlin `2.4.21` (Jetpack Compose with Material 3 Expressive, Compose BOM `2026.12.00`)
+  - Kotlin `2.5.0` (Jetpack Compose with Material 3 Expressive, Compose BOM `2026.12.00`)
   - Rust `1.100.1` (`rust/rust-toolchain.toml`, NDK `28.2.13676358`, `cargo-ndk`)
-  - Gradle `9.9.3`, AGP `9.5.3`, KSP `2.3.15`
+  - Gradle `9.9.4`, AGP `9.5.3`, KSP `2.3.15`
   - CI runs on JDK `21` (compiling with JVM target `17`)
 - **Android libraries / targets:**
   - `minSdk 26` (Android 8.0+), `targetSdk 37`, `compileSdk 37.2`

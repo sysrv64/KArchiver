@@ -2,6 +2,7 @@ package com.kerneldroid.karchiver.data.elevation
 
 import android.content.Context
 import android.os.Binder
+import com.kerneldroid.karchiver.data.bestEffort
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
@@ -368,7 +369,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
             if (isSameOrDescendant(srcFile, dstFile)) return FAILURE
             if (!copyRecursively(srcFile, dstFile)) {
                 // Copy failed before completing; remove any partial destination created by us.
-                runCatching { removeRecursively(dstFile) }
+                bestEffort { removeRecursively(dstFile) }
                 return FAILURE
             }
             if (!removeRecursively(srcFile)) {

@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +79,7 @@ internal fun BrowserCompressFlow(
     if (!visible) return
 
     val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
     val defaultArchiveBase = stringResource(R.string.browser_default_archive_base)
     val initialArchiveName = remember(selectedItems, defaultCompressFormat, defaultArchiveBase) {
@@ -379,7 +381,7 @@ internal fun BrowserCompressFlow(
                 ) { r ->
                     scope.launch {
                         snackbar.showSnackbar(
-                            context.getString(
+                            resources.getString(
                                 vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_archive_created, R.string.browser_compression_failed)
                             )
                         )

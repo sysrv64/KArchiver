@@ -20,9 +20,6 @@ APP_VARIANTS = {
 REQUESTED_PERMISSIONS = {
     "android.permission.READ_EXTERNAL_STORAGE": 32,
     "android.permission.WRITE_EXTERNAL_STORAGE": 28,
-    "android.permission.READ_MEDIA_IMAGES": None,
-    "android.permission.READ_MEDIA_VIDEO": None,
-    "android.permission.READ_MEDIA_AUDIO": None,
     "android.permission.MANAGE_EXTERNAL_STORAGE": None,
     "android.permission.REQUEST_INSTALL_PACKAGES": None,
     "android.permission.VIBRATE": None,

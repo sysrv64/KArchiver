@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -150,9 +151,9 @@ internal fun EngineSpaceCheckContent(
             val estimate = ordinary as? BrowserOrdinarySpaceResult.Estimate
             if (estimate?.packedSourceBytes != null || estimate?.declaredBytes != null) {
                 SpaceMetricRow(stringResource(R.string.space_check_input_size),
-                    estimate?.packedSourceBytes?.let { formatBytes(it) } ?: unknown)
+                    estimate.packedSourceBytes?.let { formatBytes(it) } ?: unknown)
                 SpaceMetricRow(stringResource(R.string.space_check_declared),
-                    estimate?.declaredBytes?.let { formatBytes(it) } ?: unknown)
+                    estimate.declaredBytes?.let { formatBytes(it) } ?: unknown)
             }
             SpaceCheckLoadingIndicator(isScanning)
             when (ordinary) {
@@ -242,7 +243,9 @@ internal fun EngineSpaceCheckContent(
                             else -> {
                                 val fallback = plan.copyFallbackRequiredBytes > plan.lowSpaceRequiredBytes
                                 val shortfall = (plan.lowSpaceRequiredBytes - plan.availableBytes).coerceAtLeast(0L)
-                                SpaceCheckDetail(stringResource(R.string.low_space_check_contents, plan.fileCount, plan.dirCount))
+                                SpaceCheckDetail(stringResource(R.string.low_space_check_contents,
+                                    pluralStringResource(R.plurals.browser_pull_files, plan.fileCount, plan.fileCount),
+                                    pluralStringResource(R.plurals.browser_pull_folders, plan.dirCount, plan.dirCount)))
                                 SpaceMetricRow(stringResource(R.string.space_check_need), formatBytes(plan.lowSpaceRequiredBytes))
                                 if (fallback) SpaceMetricRow(
                                     stringResource(R.string.low_space_check_label_copy_fallback),
@@ -538,9 +541,9 @@ internal fun UnifiedSpaceAndLowSpaceCard(
 @Composable
 internal fun savedMoltStats(job: PendingLowSpaceJob): String =
     if (job.recoveryStage == MoltRecoveryStage.CUT_INTENT) {
-        stringResource(R.string.low_space_zip_pending_stats, job.filesDone, job.filesTotal)
+        pluralStringResource(R.plurals.low_space_zip_pending_stats, job.filesTotal, job.filesDone, job.filesTotal)
     } else {
-        stringResource(R.string.low_space_zip_stats, job.filesDone, job.filesTotal, formatBytes(job.reclaimedBytes))
+        pluralStringResource(R.plurals.low_space_zip_stats, job.filesTotal, job.filesDone, job.filesTotal, formatBytes(job.reclaimedBytes))
     }
 
 @Composable
@@ -556,9 +559,10 @@ internal fun LowSpaceRunContent(
                     style = MaterialTheme.typography.titleSmall
                 )
                 Text(
-                    text = stringResource(
-                        if (result.deletedEmptyZip) R.string.low_space_zip_done_deleted
-                        else R.string.low_space_zip_done_kept,
+                    text = pluralStringResource(
+                        if (result.deletedEmptyZip) R.plurals.low_space_zip_done_deleted
+                        else R.plurals.low_space_zip_done_kept,
+                        result.filesExtracted,
                         result.filesExtracted,
                         formatBytes(result.bytesReclaimed)
                     ),
@@ -573,8 +577,9 @@ internal fun LowSpaceRunContent(
                 )
                 if (result.filesTotal > 0) {
                     Text(
-                        text = stringResource(
-                            R.string.low_space_zip_stats,
+                        text = pluralStringResource(
+                            R.plurals.low_space_zip_stats,
+                            result.filesTotal,
                             result.filesDone,
                             result.filesTotal,
                             formatBytes(result.bytesReclaimed)
@@ -597,8 +602,9 @@ internal fun LowSpaceRunContent(
                 )
                 if (progress != null && progress.filesTotal > 0) {
                     Text(
-                        text = stringResource(
-                            R.string.low_space_zip_stats,
+                        text = pluralStringResource(
+                            R.plurals.low_space_zip_stats,
+                            progress.filesTotal,
                             progress.filesDone,
                             progress.filesTotal,
                             formatBytes(progress.reclaimedBytes)
@@ -640,8 +646,9 @@ internal fun LowSpaceRunContent(
                 }
                 if (p.filesTotal > 0) {
                     Text(
-                        text = stringResource(
-                            R.string.low_space_zip_stats,
+                        text = pluralStringResource(
+                            R.plurals.low_space_zip_stats,
+                            p.filesTotal,
                             p.filesDone,
                             p.filesTotal,
                             formatBytes(p.reclaimedBytes)

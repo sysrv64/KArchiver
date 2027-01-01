@@ -39,7 +39,6 @@
     <string name="settings_seed_orange">橙色</string>
 
     <string name="settings_section_sorting_view">排序和视图</string>
-    <string name="settings_section_behaviour">行为</string>
     <string name="settings_default_sort">默认排序</string>
     <string name="settings_folders_first">文件夹优先</string>
     <string name="settings_folders_first_subtitle">无论排序方式如何，始终将文件夹排在文件上方。</string>
@@ -58,9 +57,6 @@
     <string name="settings_confirm_delete_subtitle">删除文件和文件夹前请求确认。</string>
     <string name="settings_see_devices">在界面中显示设备</string>
     <string name="settings_see_devices_subtitle">在导航栏中显示已连接驱动器及其已用空间。</string>
-    <string name="settings_rar_support">RAR 支持</string>
-    <string name="settings_rar_subtitle_rw">可读写。已解锁打包。</string>
-    <string name="settings_rar_subtitle_ro">只读。长按此行 5 秒可解锁 RAR 打包。</string>
     <string name="settings_quote_paths">为复制的路径加引号</string>
     <string name="settings_quote_paths_subtitle">将复制的路径用单引号包裹，例如 \'/sdcard/file.txt\'，便于 shell 脚本和 Termux 使用。</string>
 
@@ -83,9 +79,6 @@
     <string name="settings_elevation_dialog_note">基于 shell 的 Shizuku 或 Nightzuku 无法打开应用私有数据（SELinux 策略）。基于 root 的模式和 Root 可以看到全部内容。</string>
     <string name="settings_elevation_request">请求</string>
     <string name="settings_elevation_recheck">重新检查</string>
-    <string name="settings_browse_system_paths">浏览系统路径</string>
-    <string name="settings_browse_system_paths_subtitle">默认关闭。允许你越过内部存储访问 /、/data、/data/data、/vendor 和其他用户。/data 和应用数据需要 Root；Shizuku 只能读取部分系统路径。</string>
-
     <string name="settings_root_not_checked">尚未检查</string>
     <string name="settings_nightzuku_user_service_disabled">请在 Nightzuku 中为 KArchiver 启用特权 UserService</string>
     <string name="settings_status_ready">就绪</string>
@@ -110,9 +103,6 @@
     <string name="settings_scope_exclude_search_subtitle">搜索时跳过 Root、Shizuku 和 Nightzuku 路径，避免结果杂乱。</string>
 
     <string name="settings_about_android">Android 8.0 或更高版本</string>
-    <string name="settings_about_version">KArchiver %1$s</string>
-    <string name="settings_about_license">应用 GPL-3.0-only，Rust 内核 Apache-2.0</string>
-    <string name="settings_license">许可证</string>
     <string name="settings_section_diagnostics">诊断</string>
     <string name="settings_log_collecting">正在收集日志…</string>
     <string name="settings_log_save">将日志保存到 Downloads/KArchiver</string>
@@ -158,14 +148,12 @@
     <string name="settings_section_language">语言</string>
     <string name="settings_section_browsing">浏览与显示</string>
     <string name="settings_section_safety_clipboard">安全与剪贴板</string>
-    <string name="settings_section_formats">格式</string>
     <string name="settings_section_search_scope">搜索范围</string>
     <string name="settings_section_search_limits">匹配与限制</string>
     <string name="settings_section_access_mode">访问模式</string>
     <string name="settings_section_granted_folders">已授权文件夹</string>
     <string name="settings_section_removable_drives">可移动存储设备</string>
     <string name="settings_section_privileged_access">特权访问</string>
-    <string name="settings_section_application">应用信息</string>
     <string name="settings_apk_svg_previews">Glimpse</string>
     <string name="settings_apk_svg_previews_subtitle">加载 APK/APKS/APKM/XAPK 安装包和 Android/data、Android/obb 应用文件夹的应用图标，以及 SVG 文件预览。</string>
     <string name="settings_section_interface">界面</string>

@@ -68,6 +68,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,6 +108,7 @@ fun HomeScreen(
     onHideMissingHomeFolders: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val root = remember { Environment.getExternalStorageDirectory() }
     val entries = remember(root) { homeEntries(root) }
     val scope = rememberCoroutineScope()
@@ -144,7 +146,7 @@ fun HomeScreen(
                             val failed = withContext(Dispatchers.IO) {
                                 confirmed.filterNot { createQuickFolder(root, File(it.path)) }
                             }
-                            if (failed.isNotEmpty()) Toast.makeText(context, context.getString(
+                            if (failed.isNotEmpty()) Toast.makeText(context, resources.getString(
                                 R.string.library_home_create_failed, failed.joinToString(", ") { File(it.path).name }
                             ), Toast.LENGTH_LONG).show()
                         } finally {

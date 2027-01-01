@@ -4,8 +4,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
-import androidx.compose.material3.adaptive.currentWindowDpSize
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.Dp
 import androidx.window.core.layout.WindowSizeClass
@@ -28,8 +28,8 @@ data class AdaptiveLayoutInfo(
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun rememberAdaptiveLayoutInfo(): AdaptiveLayoutInfo {
-    val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
-    val widthDp = currentWindowDpSize().width
+    val windowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
+    val widthDp = LocalWindowInfo.current.containerDpSize.width
     val widthClass = when {
         windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND) ->
             WindowWidthClass.EXPANDED

@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.settings
 
+import com.kerneldroid.karchiver.data.bestEffort
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.Icon
@@ -88,8 +89,8 @@ fun SettingsStorageScreen(
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun elevationHighlight(active: Boolean): Modifier {
-    if (!active) return Modifier
+private fun Modifier.elevationHighlight(active: Boolean): Modifier {
+    if (!active) return this
     val requester = remember { BringIntoViewRequester() }
     val alpha = remember { androidx.compose.animation.core.Animatable(0f) }
     val color = MaterialTheme.colorScheme.primary
@@ -101,7 +102,7 @@ private fun elevationHighlight(active: Boolean): Modifier {
             alpha.animateTo(0f, androidx.compose.animation.core.tween(500))
         }
     }
-    return Modifier.bringIntoViewRequester(requester).drawWithContent {
+    return bringIntoViewRequester(requester).drawWithContent {
         drawContent()
         drawRoundRect(color.copy(alpha = alpha.value), cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
     }
@@ -161,7 +162,7 @@ fun SettingsElevationScreen(
                 (settings.elevationMode == "shizuku" && shizukuStatus == ShizukuStatus.PermissionRequired)
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(
-                modifier = elevationHighlight(highlightKey == "backend"),
+                modifier = Modifier.elevationHighlight(highlightKey == "backend"),
                 onClick = { showElevationDialog = true },
                 shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
                 colors = ListItemDefaults.segmentedColors(
@@ -209,7 +210,7 @@ fun SettingsElevationScreen(
                 SettingSwitch(
                     index = 0,
                     count = 4,
-                    modifier = elevationHighlight(highlightKey == "androidData"),
+                    modifier = Modifier.elevationHighlight(highlightKey == "androidData"),
                     title = stringResource(R.string.settings_scope_android_data),
                     subtitle = stringResource(R.string.settings_scope_android_data_subtitle),
                     checked = settings.elevatedAndroidData,
@@ -218,7 +219,7 @@ fun SettingsElevationScreen(
                 SettingSwitch(
                     index = 1,
                     count = 4,
-                    modifier = elevationHighlight(highlightKey == "systemPaths"),
+                    modifier = Modifier.elevationHighlight(highlightKey == "systemPaths"),
                     title = stringResource(R.string.settings_scope_system_paths),
                     subtitle = stringResource(R.string.settings_scope_system_paths_subtitle),
                     checked = settings.elevatedSystemPaths,
@@ -235,7 +236,7 @@ fun SettingsElevationScreen(
                 SettingSwitch(
                     index = 3,
                     count = 4,
-                    modifier = elevationHighlight(highlightKey == "excludeFromSearch"),
+                    modifier = Modifier.elevationHighlight(highlightKey == "excludeFromSearch"),
                     title = stringResource(R.string.settings_scope_exclude_search),
                     subtitle = stringResource(R.string.settings_scope_exclude_search_subtitle),
                     checked = settings.elevatedExcludeFromSearch,
@@ -259,9 +260,9 @@ fun SettingsElevationScreen(
                         onSelect = {
                             scope.launch {
                                 repo.setElevationMode("off")
-                                runCatching { RootEngine.closeShell() }
-                                runCatching { ShizukuEngine.disconnect() }
-                                runCatching { NightzukuEngine.disconnect() }
+                                bestEffort { RootEngine.closeShell() }
+                                bestEffort { ShizukuEngine.disconnect() }
+                                bestEffort { NightzukuEngine.disconnect() }
                             }
                         }
                     )
@@ -272,8 +273,8 @@ fun SettingsElevationScreen(
                         onSelect = {
                             scope.launch {
                                 repo.setElevationMode("shizuku")
-                                runCatching { RootEngine.closeShell() }
-                                runCatching { NightzukuEngine.disconnect() }
+                                bestEffort { RootEngine.closeShell() }
+                                bestEffort { NightzukuEngine.disconnect() }
                                 ShizukuEngine.refresh()
                             }
                         }
@@ -285,8 +286,8 @@ fun SettingsElevationScreen(
                         onSelect = {
                             scope.launch {
                                 repo.setElevationMode("nightzuku")
-                                runCatching { RootEngine.closeShell() }
-                                runCatching { ShizukuEngine.disconnect() }
+                                bestEffort { RootEngine.closeShell() }
+                                bestEffort { ShizukuEngine.disconnect() }
                                 NightzukuEngine.refresh()
                             }
                         }
@@ -298,8 +299,8 @@ fun SettingsElevationScreen(
                         onSelect = {
                             scope.launch {
                                 repo.setElevationMode("root")
-                                runCatching { ShizukuEngine.disconnect() }
-                                runCatching { NightzukuEngine.disconnect() }
+                                bestEffort { ShizukuEngine.disconnect() }
+                                bestEffort { NightzukuEngine.disconnect() }
                                 RootEngine.refresh()
                             }
                         }

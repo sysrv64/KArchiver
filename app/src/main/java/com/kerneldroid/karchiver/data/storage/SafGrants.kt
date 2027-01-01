@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.storage
 
+import androidx.core.net.toUri
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -57,7 +58,7 @@ class SafGrants(private val context: Context) {
             val uriString = entry.substring(sep + 1)
             if (uriString.isEmpty()) continue
             try {
-                out[volumeId] = Uri.parse(uriString)
+                out[volumeId] = uriString.toUri()
             } catch (_: Exception) {
             }
         }

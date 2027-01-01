@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.content.Context
 import android.os.StatFs
 import com.kerneldroid.karchiver.data.FileOpHistory
@@ -104,7 +105,7 @@ internal class UndoRedoManager {
         cleanupScope.launch {
             for (item in items) {
                 val stagedFile = File(item.stagedPath)
-                runCatching {
+                bestEffort {
                     if (Files.exists(stagedFile.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                         deleteSingle(stagedFile)
                     }

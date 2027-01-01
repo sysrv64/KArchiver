@@ -19,6 +19,7 @@ import com.kerneldroid.karchiver.data.CompressionLevels
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.BrowserQuickFilter
 import com.kerneldroid.karchiver.data.DirectoryListingResult
+import com.kerneldroid.karchiver.data.bestEffort
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.matchesQuickFilter
 import com.kerneldroid.karchiver.data.FileSystemRepository
@@ -612,7 +613,7 @@ class BrowserViewModel(
         historyRepo = HistoryRepository.get(ctx)
         trashRepo = TrashRepository.get(ctx)
         if (repo.tempDir == null) {
-            runCatching { repo.tempDir = ctx.cacheDir }
+            bestEffort { repo.tempDir = ctx.cacheDir }
         }
         typeFilterDefault = typeFilter
         _state.value = _state.value.copy(

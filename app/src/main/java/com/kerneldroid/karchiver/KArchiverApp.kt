@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.app.Application
 import android.os.Build
 import android.os.Process
@@ -105,10 +106,10 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
         val now = System.currentTimeMillis()
         val incomingCutoff = now - INCOMING_STALE_MS
         val stagingCutoff = now - STAGING_STALE_MS
-        runCatching {
+        bestEffort {
             UndoStaging.cleanupPreviousSessions(cacheDir)
         }
-        runCatching {
+        bestEffort {
             // This cleanup can race the first thumbnail request during startup.
             // Leave live staging files alone and expire abandoned files instead.
             val stale = now - APK_ICON_STALE_MS
@@ -116,31 +117,31 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
                 if (child.lastModified() in 1L until stale) deleteSingle(child)
             }
         }
-        runCatching {
+        bestEffort {
             val incomingDir = File(cacheDir, "incoming")
             if (incomingDir.isDirectory) {
                 incomingDir.listFiles()?.forEach { child ->
                     if (child.lastModified() in 1L until incomingCutoff) {
-                        runCatching { deleteSingle(child) }
+                        bestEffort { deleteSingle(child) }
                     }
                 }
             }
         }
         ShareStaging.cleanup(cacheDir, stagingCutoff)
-        runCatching {
+        bestEffort {
             cacheDir.listFiles()?.forEach { child ->
                 val name = child.name
                 if (name == "open") {
                     // Opening one fresh document must not retain all older handoffs.
                     child.listFiles()?.forEach { request ->
                         if (request.lastModified() in 1L until stagingCutoff) {
-                            runCatching { deleteSingle(request) }
+                            bestEffort { deleteSingle(request) }
                         }
                     }
                 } else if (STALE_CACHE_PREFIXES.any { name.startsWith(it) } &&
                     child.lastModified() in 1L until stagingCutoff
                 ) {
-                    runCatching { deleteSingle(child) }
+                    bestEffort { deleteSingle(child) }
                 }
             }
         }

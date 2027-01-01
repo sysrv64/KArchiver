@@ -83,11 +83,11 @@ enum class CreateKind { FOLDER, FILE }
 @Composable
 fun CreateFabMenu(
     expanded: Boolean,
-    translucent: Boolean = LocalTranslucentFab.current,
     onExpandedChange: (Boolean) -> Unit,
     onCreateFolder: () -> Unit,
     onCreateFile: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    translucent: Boolean = LocalTranslucentFab.current
 ) {
     // Keep expanded actions fully opaque over the scrim for maximum legibility, and apply
     // alpha via translucentShadowLayer so the offscreen buffer never clips the FAB shadow

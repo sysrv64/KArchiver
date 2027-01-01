@@ -109,7 +109,7 @@ internal object ShareProviderAdmission {
             } catch (e: Exception) {
                 throw FileNotFoundException("Shared regular file is unavailable").apply { initCause(e) }
             } finally {
-                runCatching { parent?.close() }
+                bestEffort { parent?.close() }
             }
         }
     }

@@ -39,7 +39,6 @@
     <string name="settings_seed_orange">Оранжевый</string>
 
     <string name="settings_section_sorting_view">Сортировка и вид</string>
-    <string name="settings_section_behaviour">Поведение</string>
     <string name="settings_default_sort">Сортировка по умолчанию</string>
     <string name="settings_folders_first">Сначала папки</string>
     <string name="settings_folders_first_subtitle">Всегда показывать папки выше файлов, независимо от порядка сортировки.</string>
@@ -58,9 +57,6 @@
     <string name="settings_confirm_delete_subtitle">Запрашивать подтверждение перед удалением файлов и папок.</string>
     <string name="settings_see_devices">Показывать устройства в интерфейсе</string>
     <string name="settings_see_devices_subtitle">Показывать подключённые диски с занятым пространством на панели навигации.</string>
-    <string name="settings_rar_support">Поддержка RAR</string>
-    <string name="settings_rar_subtitle_rw">Чтение и запись. Упаковка разблокирована.</string>
-    <string name="settings_rar_subtitle_ro">Только чтение. Удерживайте эту строку 5 секунд, чтобы разблокировать упаковку RAR.</string>
     <string name="settings_quote_paths">Заключать скопированные пути в кавычки</string>
     <string name="settings_quote_paths_subtitle">Заключать скопированные пути в одинарные кавычки, например \'/sdcard/file.txt\', для shell-скриптов и Termux.</string>
 
@@ -83,9 +79,6 @@
     <string name="settings_elevation_dialog_note">Shizuku и Nightzuku через shell не могут открыть приватные данные приложений (политика SELinux). Режимы через root и Root видят всё.</string>
     <string name="settings_elevation_request">Запросить</string>
     <string name="settings_elevation_recheck">Проверить снова</string>
-    <string name="settings_browse_system_paths">Просмотр системных путей</string>
-    <string name="settings_browse_system_paths_subtitle">По умолчанию выключено. Позволяет выйти за пределы внутреннего хранилища в /, /data, /data/data, /vendor и к другим пользователям. /data и данные приложений требуют Root; Shizuku может читать только некоторые системные пути.</string>
-
     <string name="settings_root_not_checked">Не проверено</string>
     <string name="settings_nightzuku_user_service_disabled">Разрешите KArchiver использовать UserService в настройках Nightzuku</string>
     <string name="settings_status_ready">Готово</string>
@@ -110,9 +103,6 @@
     <string name="settings_scope_exclude_search_subtitle">Не включать данные Root, Shizuku и Nightzuku в результаты поиска, чтобы они не мешались.</string>
 
     <string name="settings_about_android">Android 8.0 или новее</string>
-    <string name="settings_about_version">KArchiver %1$s</string>
-    <string name="settings_about_license">Приложение GPL-3.0-only, ядро на Rust Apache-2.0</string>
-    <string name="settings_license">Лицензия</string>
     <string name="settings_section_diagnostics">Диагностика</string>
     <string name="settings_log_collecting">Сбор журналов…</string>
     <string name="settings_log_save">Сохранить журналы в Downloads/KArchiver</string>
@@ -158,14 +148,12 @@
     <string name="settings_section_language">Язык</string>
     <string name="settings_section_browsing">Навигация и отображение</string>
     <string name="settings_section_safety_clipboard">Безопасность и буфер обмена</string>
-    <string name="settings_section_formats">Форматы</string>
     <string name="settings_section_search_scope">Область поиска</string>
     <string name="settings_section_search_limits">Совпадения и лимиты</string>
     <string name="settings_section_access_mode">Режим доступа</string>
     <string name="settings_section_granted_folders">Разрешённые папки</string>
     <string name="settings_section_removable_drives">Съёмные накопители</string>
     <string name="settings_section_privileged_access">Привилегированный доступ</string>
-    <string name="settings_section_application">Приложение</string>
     <string name="settings_apk_svg_previews">Glimpse</string>
     <string name="settings_apk_svg_previews_subtitle">Показывать иконки приложений для APK/APKS/APKM/XAPK, папок в Android/data и Android/obb, а также превью для SVG-файлов.</string>
     <string name="settings_section_interface">Интерфейс</string>

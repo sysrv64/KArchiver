@@ -77,7 +77,7 @@ internal object ShareStaging {
     }
 
     fun cleanup(cache: File, cutoffMillis: Long) {
-        runCatching {
+        bestEffort {
             verifiedRoot(cache).listFiles()?.forEach { request ->
                 if (request.name.startsWith("share-") && request.lastModified() in 1L until cutoffMillis) {
                     deleteSingle(request)

@@ -17,6 +17,7 @@ import coil3.request.maxBitmapSize
 import coil3.size.Size
 import coil3.toBitmap
 import coil3.video.videoFramePercent
+import com.kerneldroid.karchiver.data.availableStorageBytes
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatCategory
 import com.kerneldroid.karchiver.data.elevation.ElevatedPolicy
@@ -163,7 +164,7 @@ internal data class GlimpseReadAccess(
                 if (video && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                     videoFrame(pfd)?.let { return@use it }
                 }
-                if (expectedSize > limit || expectedSize > context.cacheDir.usableSpace - 16L * 1024 * 1024) return@use null
+                if (expectedSize > limit || expectedSize > availableStorageBytes(context.cacheDir) - 16L * 1024 * 1024) return@use null
                 stage { staged ->
                     ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(pfd.fileDescriptor)).use { input ->
                         staged.outputStream().buffered().use { out ->
@@ -205,7 +206,7 @@ internal data class GlimpseReadAccess(
                     val engine = elevated(canonical)
                     if (engine == RootEngine) {
                         if (item.size in 1..limit &&
-                            item.size <= context.cacheDir.usableSpace - 16L * 1024 * 1024
+                            item.size <= availableStorageBytes(context.cacheDir) - 16L * 1024 * 1024
                         ) {
                             received = attempt {
                                 stage { staged -> RootEngine.stageGlimpseFile(canonical, staged, limit) }
@@ -232,7 +233,7 @@ internal data class GlimpseReadAccess(
         }
     }
 
-    @android.annotation.TargetApi(Build.VERSION_CODES.O_MR1)
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O_MR1)
     private fun videoFrame(pfd: ParcelFileDescriptor): Bitmap? {
         return try {
         val retriever = MediaMetadataRetriever()

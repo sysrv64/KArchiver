@@ -110,6 +110,7 @@ fun DrawerAnimatedGuideOverlay(
     onDemoShowRemoveMenu: (show: Boolean) -> Unit,
     onDemoShowAddMenu: (offset: Offset?) -> Unit,
     onFinished: () -> Unit,
+    modifier: Modifier = Modifier,
     onRevealEmptyArea: suspend () -> Unit = {},
     canRestoreTabs: Boolean = true,
     favoriteToggleRect: Rect? = null,
@@ -119,8 +120,7 @@ fun DrawerAnimatedGuideOverlay(
     onDemoFavoriteCollapsed: (Boolean) -> Unit = {},
     onDemoFavoriteDrag: (Int, Float) -> Unit = { _, _ -> },
     onRevealFavorites: suspend () -> Unit = {},
-    onCaptionHeightChanged: (Int) -> Unit = {},
-    modifier: Modifier = Modifier
+    onCaptionHeightChanged: (Int) -> Unit = {}
 ) {
     val density = LocalDensity.current
     val primaryColor = MaterialTheme.colorScheme.primary

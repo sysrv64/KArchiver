@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.system.Os
 import android.system.OsConstants
+import com.kerneldroid.karchiver.data.bestEffort
 import com.kerneldroid.karchiver.data.log.KLog
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -241,16 +242,16 @@ object ShizukuEngine : ElevatedFS by shizukuFs {
                         taken = true
                         session
                     } finally {
-                        if (!taken) runCatching { descriptor.close() }
+                        if (!taken) bestEffort { descriptor.close() }
                     }
                 }
                 opened
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
-            runCatching { opened?.close() }
+            bestEffort { opened?.close() }
             throw e
         } catch (_: Exception) {
-            runCatching { opened?.close() }
+            bestEffort { opened?.close() }
             return null
         }
     }

@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.archive
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -199,7 +200,7 @@ class ArchiveService : Service() {
         super.onCreate()
         sharedGrants = SafGrants(applicationContext)
         sharedSettings = SettingsRepository(applicationContext)
-        runCatching {
+        bestEffort {
             ContextCompat.registerReceiver(
                 this,
                 cancelReceiver,
@@ -363,7 +364,7 @@ class ArchiveService : Service() {
             finished = true
         } finally {
             if (!finished && TaskManager.isActive(id)) {
-                runCatching {
+                bestEffort {
                     TaskManager.markFinished(
                         id,
                         TaskStatus.FAILED,
@@ -394,11 +395,11 @@ class ArchiveService : Service() {
             tempDir = cacheDir
             safBridge = SafBridge(applicationContext, sharedGrants)
         }
-        runCatching {
+        bestEffort {
             repo.safVolumes = freshVolumes()
             repo.safPreferredVolumes = runCatching { sharedGrants.forcedSaf.first() }.getOrDefault(emptySet())
         }
-        runCatching {
+        bestEffort {
             val appSettings = sharedSettings.settings.first()
             repo.elevatedScopes = appSettings.elevatedScopes
             repo.safAutoFallback = appSettings.safAutoFallback
@@ -618,7 +619,7 @@ class ArchiveService : Service() {
     }
 
     private fun stallTask(id: Long) {
-        runCatching { if (RustBridge.isLoaded()) RustBridge.cancelTask(id) }
+        bestEffort { if (RustBridge.isLoaded()) RustBridge.cancelTask(id) }
         synchronized(lock) { jobs[id]?.cancel() }
     }
 
@@ -647,7 +648,7 @@ class ArchiveService : Service() {
         }
         val job = synchronized(lock) { jobs[id]?.also { cancelledIds.add(id) } }
         if (job != null) {
-            runCatching { if (RustBridge.isLoaded()) RustBridge.cancelTask(id) }
+            bestEffort { if (RustBridge.isLoaded()) RustBridge.cancelTask(id) }
             job.cancel()
         } else {
             PasswordVault.wipe(id)
@@ -679,7 +680,7 @@ class ArchiveService : Service() {
         }
         for (id in running) {
             TaskManager.markCancelled(id)
-            runCatching { if (RustBridge.isLoaded()) RustBridge.cancelTask(id) }
+            bestEffort { if (RustBridge.isLoaded()) RustBridge.cancelTask(id) }
         }
         val runningJobs = synchronized(lock) { jobs.values.toList() }
         for (job in runningJobs) job.cancel()
@@ -694,7 +695,7 @@ class ArchiveService : Service() {
             pollJob = null
             releaseWakeLock()
             if (foregroundStarted) {
-                runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+                bestEffort { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
                 foregroundStarted = false
             }
             if (lastStartId > 0) stopSelfResult(lastStartId) else stopSelf()
@@ -760,7 +761,7 @@ class ArchiveService : Service() {
             wakeLock = null
             current
         } ?: return
-        runCatching { if (wl.isHeld) wl.release() }
+        bestEffort { if (wl.isHeld) wl.release() }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -773,7 +774,7 @@ class ArchiveService : Service() {
             pollJob?.cancel()
             pollJob = null
             if (foregroundStarted) {
-                runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+                bestEffort { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
                 foregroundStarted = false
             }
         }
@@ -786,7 +787,7 @@ class ArchiveService : Service() {
         TaskManager.onCancelAll = null
         if (cancelReceiverRegistered) {
             cancelReceiverRegistered = false
-            runCatching { unregisterReceiver(cancelReceiver) }
+            bestEffort { unregisterReceiver(cancelReceiver) }
         }
         val pending: Set<Long>
         val coop: Set<Long>
@@ -803,7 +804,7 @@ class ArchiveService : Service() {
             TaskManager.markCancelled(id)
             PasswordVault.wipe(id)
             TaskManager.markFinished(id, TaskStatus.CANCELLED)
-            runCatching { if (RustBridge.isLoaded()) RustBridge.cancelTask(id) }
+            bestEffort { if (RustBridge.isLoaded()) RustBridge.cancelTask(id) }
         }
         val runningJobs = synchronized(lock) {
             val copy = jobs.values.toList()

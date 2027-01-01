@@ -43,7 +43,7 @@ internal class ApkPreviewCache<K, V>(private val capacity: Int, private val retr
     @Synchronized fun put(key: K, bitmap: V?) {
         entries[key] = Value(bitmap, now())
         val iterator = entries.entries.iterator()
-        while (entries.size > capacity && iterator.hasNext()) { iterator.next(); iterator.remove() }
+        while (entries.size > capacity && iterator.hasNext()) { iterator.next().let { iterator.remove() } }
     }
 }
 

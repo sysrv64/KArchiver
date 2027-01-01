@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.elevation
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -132,7 +133,7 @@ object NightzukuEngine : ElevatedFS by nightzukuFs {
         _status.value = withContext(Dispatchers.IO) {
             appContext?.let { ctx ->
                 if (!NightClient.pingBinder()) {
-                    runCatching { NightClient.connectFast(ctx) }
+                    bestEffort { NightClient.connectFast(ctx) }
                 }
             }
             probeStatus()
@@ -145,7 +146,7 @@ object NightzukuEngine : ElevatedFS by nightzukuFs {
         scope.launch(Dispatchers.IO) {
             try {
                 appContext?.let {
-                    if (!NightClient.pingBinder()) runCatching { NightClient.connectFast(it) }
+                    if (!NightClient.pingBinder()) bestEffort { NightClient.connectFast(it) }
                 }
                 if (!NightClient.pingBinder()) {
                     _status.value = probeStatus()
@@ -216,7 +217,7 @@ object NightzukuEngine : ElevatedFS by nightzukuFs {
         ensureListenersRegistered()
         val result = withContext(Dispatchers.IO) {
             appContext?.let { ctx ->
-                if (!NightClient.pingBinder()) runCatching { NightClient.connectFast(ctx) }
+                if (!NightClient.pingBinder()) bestEffort { NightClient.connectFast(ctx) }
             }
             probeStatus()
         }
@@ -299,16 +300,16 @@ object NightzukuEngine : ElevatedFS by nightzukuFs {
                         taken = true
                         session
                     } finally {
-                        if (!taken) runCatching { descriptor.close() }
+                        if (!taken) bestEffort { descriptor.close() }
                     }
                 }
                 opened
             }
         } catch (e: CancellationException) {
-            runCatching { opened?.close() }
+            bestEffort { opened?.close() }
             throw e
         } catch (_: Exception) {
-            runCatching { opened?.close() }
+            bestEffort { opened?.close() }
             return null
         }
     }

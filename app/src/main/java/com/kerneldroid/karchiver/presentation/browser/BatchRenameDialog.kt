@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -428,7 +429,7 @@ internal fun BatchRenameDialog(
                                             tint = MaterialTheme.colorScheme.onErrorContainer
                                         )
                                         Text(
-                                            text = stringResource(R.string.browser_batch_rename_conflicts, conflictCount),
+                                            text = pluralStringResource(R.plurals.browser_batch_rename_conflicts, conflictCount, conflictCount),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onErrorContainer
                                         )
@@ -516,7 +517,7 @@ internal fun BatchRenameDialog(
                                                     )
                                                 }
                                                 val conflict = entry.conflict
-                                                if (conflict != null) {
+                                                run {
                                                     val conflictRes = when (conflict) {
                                                         BatchRenameConflict.EMPTY -> R.string.browser_batch_rename_conflict_empty
                                                         BatchRenameConflict.INVALID_CHARS -> R.string.browser_batch_rename_conflict_invalid

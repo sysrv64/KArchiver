@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.bestEffort
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
@@ -129,8 +130,8 @@ internal fun BrowserActionFlows(
                     vm.renameFile(file, newName) { r ->
                         scope.launch {
                             snackbar.showSnackbar(
-                                if (r.isSuccess) context.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: newName)
-                                else context.getString(
+                                if (r.isSuccess) resources.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: newName)
+                                else resources.getString(
                                     vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_renamed, R.string.browser_could_not_rename)
                                 )
                             )
@@ -214,11 +215,11 @@ internal fun BrowserActionFlows(
                                 vm.clearSelection()
                                 scope.launch {
                                     snackbar.showSnackbar(
-                                        context.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: trimmed)
+                                        resources.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: trimmed)
                                     )
                                 }
                             } else {
-                                submitError = context.getString(
+                                submitError = resources.getString(
                                     vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_renamed, R.string.browser_could_not_rename)
                                 )
                             }
@@ -260,7 +261,7 @@ internal fun BrowserActionFlows(
                                     resources.getQuantityString(R.plurals.browser_batch_renamed_count, count, count)
                                 },
                                 onFailure = {
-                                    context.getString(R.string.browser_could_not_rename)
+                                    resources.getString(R.string.browser_could_not_rename)
                                 }
                             )
                         )
@@ -284,7 +285,7 @@ internal fun BrowserActionFlows(
                 else FormatRegistry.forExtension(openWithFile.extension).mime
                 launchOpenWith(context, openWithFile, mime, app, originalFile = openWithOriginalFile).onFailure {
                     scope.launch(Dispatchers.IO) { ShareStaging.discard(context.cacheDir, openWithFile) }
-                    scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with)) }
+                    scope.launch { snackbar.showSnackbar(resources.getString(R.string.browser_cannot_open_with)) }
                 }
                 onDismissOpenWith()
             }
@@ -386,9 +387,9 @@ internal fun BrowserActionFlows(
         for (result in vm.incomingSaveResults) {
             val saved = result.saved
             val response = snackbar.showSnackbar(
-                message = if (saved != null) context.getString(R.string.browser_incoming_saved, saved.absolutePath)
-                    else context.getString(R.string.browser_incoming_save_failed),
-                actionLabel = context.getString(
+                message = if (saved != null) resources.getString(R.string.browser_incoming_saved, saved.absolutePath)
+                    else resources.getString(R.string.browser_incoming_save_failed),
+                actionLabel = resources.getString(
                     if (saved != null) R.string.browser_incoming_open_folder else R.string.browser_incoming_retry
                 ),
                 duration = SnackbarDuration.Long
@@ -467,7 +468,7 @@ internal fun BrowserActionFlows(
                     sheetScope.launch {
                         val resolved = prepareFileForExternal(context, file, vm::stageFileForExternal).getOrNull()
                         if (resolved == null) {
-                            snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
+                            snackbar.showSnackbar(resources.getString(R.string.browser_cannot_open_with))
                         } else {
                             val mime = FormatRegistry.forExtension(resolved.extension).mime
                             onOpenWithReady(resolved, queryOpenWith(context, resolved, mime))
@@ -477,7 +478,7 @@ internal fun BrowserActionFlows(
                 SheetActionRow(AppSymbols.Share, stringResource(R.string.action_share)) {
                     sheetScope.launch {
                         shareFiles(context, listOf(file), vm::stageFileForExternal).onFailure {
-                            snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
+                            snackbar.showSnackbar(resources.getString(R.string.browser_cannot_share))
                         }
                     }
                 }
@@ -506,7 +507,7 @@ internal fun BrowserActionFlows(
         )
     }
 
-    if (showStandaloneVerify && verifyFile != null) {
+    if (showStandaloneVerify) {
         var verifyPassword by remember(verifyFile.absolutePath, verify.attempt) { mutableStateOf("") }
         val isBusy = verify.isLoading || verifyActive
         val verifyReport = verify.report
@@ -607,8 +608,8 @@ internal fun BrowserActionFlows(
                             onDismissCreate()
                             scope.launch {
                                 val res = snackbar.showSnackbar(
-                                    message = context.getString(R.string.browser_folder_created),
-                                    actionLabel = context.getString(R.string.action_undo),
+                                    message = resources.getString(R.string.browser_folder_created),
+                                    actionLabel = resources.getString(R.string.action_undo),
                                     duration = SnackbarDuration.Short
                                 )
                                 if (res == SnackbarResult.ActionPerformed) {
@@ -616,7 +617,7 @@ internal fun BrowserActionFlows(
                                 }
                             }
                         } else {
-                            submitError = context.getString(
+                            submitError = resources.getString(
                                 vm.archiveOpMessage(
                                     r.exceptionOrNull(),
                                     R.string.browser_folder_created,
@@ -632,8 +633,8 @@ internal fun BrowserActionFlows(
                             onDismissCreate()
                             scope.launch {
                                 val res = snackbar.showSnackbar(
-                                    message = context.getString(R.string.browser_file_created),
-                                    actionLabel = context.getString(R.string.action_undo),
+                                    message = resources.getString(R.string.browser_file_created),
+                                    actionLabel = resources.getString(R.string.action_undo),
                                     duration = SnackbarDuration.Short
                                 )
                                 if (res == SnackbarResult.ActionPerformed) {
@@ -641,7 +642,7 @@ internal fun BrowserActionFlows(
                                 }
                             }
                         } else {
-                            submitError = context.getString(
+                            submitError = resources.getString(
                                 vm.archiveOpMessage(
                                     r.exceptionOrNull(),
                                     R.string.browser_file_created,
@@ -722,7 +723,7 @@ internal fun VerifyDialogBody(
             3 -> {
                 val report = verifyReport ?: return@AnimatedContent
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(stringResource(R.string.browser_archive_damaged, report.failures.size, report.entries))
+                    Text(pluralStringResource(R.plurals.browser_archive_damaged, report.entries, report.failures.size, report.entries))
                     report.failures.take(5).forEach { failure ->
                         Text(
                             stringResource(R.string.browser_failure_line, failure.name, failure.reason),
@@ -894,7 +895,7 @@ internal fun launchDropUris(
                         if (result.isSuccess) count++
                     } finally {
                         if (isStagedIncoming) {
-                            runCatching {
+                            bestEffort {
                                 source.delete()
                                 source.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
                             }

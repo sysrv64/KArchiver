@@ -8,14 +8,8 @@
     <string name="low_space_zip_beta_message">This feature is still in beta. When turned on in the Extract dialog, extracted files are verified before the source archive (ZIP/ZIP64/CBZ, single-file GZIP, BZIP2, XZ, Zstandard and LZ4, TAR (including supported compressed streams) or supported RAR 4/5/7, CBR, 7z) is permanently shrunk in place so any space freed on the destination volume can be reused.\n\nAlways keep a backup of important archives, close other apps that may modify the archive or output folder, and do not clear app data until extraction finishes.</string>
     <string name="low_space_zip_beta_enable">I understand, enable</string>
     <string name="low_space_zip_toggle_title">Molt · Low-space mode</string>
-    <string name="low_space_zip_toggle_subtitle">Shrink the archive after each verified batch</string>
-    <string name="low_space_zip_beta_badge">Beta</string>
     <string name="low_space_zip_delete_empty">Delete empty archive when finished</string>
     <string name="low_space_zip_confirm_hint">Source archive will be permanently shrunk after each verified batch. Keep a backup of important archives.</string>
-    <string name="low_space_zip_space_card_title">Space &amp; low-space</string>
-    <string name="low_space_zip_space_card_summary">Normal: %1$s · Low-space: %2$s · Free: %3$s</string>
-    <string name="low_space_zip_space_card_low_only">Low-space need: ≈ %1$s · Free: %2$s</string>
-    <string name="low_space_zip_space_card_checking">Checking archive and available space…</string>
     <string name="low_space_zip_space_card_default">Check required and available space</string>
     <string name="low_space_zip_phase_scanning">Scanning archive…</string>
     <string name="low_space_zip_phase_recovering">Checking saved recovery…</string>
@@ -25,16 +19,27 @@
     <string name="low_space_zip_phase_done">Extraction complete</string>
     <string name="low_space_zip_phase_paused">Paused</string>
     <string name="low_space_zip_phase_failed">Low-space extraction stopped</string>
-    <string name="low_space_zip_stats">%1$d / %2$d files · Archive size reduced by %3$s in total</string>
-    <string name="low_space_zip_pending_stats">%1$d / %2$d files · Archive size reduction pending verification</string>
+    <plurals name="low_space_zip_stats">
+        <item quantity="one">%1$d / %2$d file · Archive size reduced by %3$s in total</item>
+        <item quantity="other">%1$d / %2$d files · Archive size reduced by %3$s in total</item>
+    </plurals>
+    <plurals name="low_space_zip_pending_stats">
+        <item quantity="one">%1$d / %2$d file · Archive size reduction pending verification</item>
+        <item quantity="other">%1$d / %2$d files · Archive size reduction pending verification</item>
+    </plurals>
     <string name="low_space_zip_free_now">Free space at destination: %1$s</string>
-    <string name="low_space_zip_done_deleted">Extracted %1$d files. Archive size reduced by %2$s in total; the empty archive was removed.</string>
-    <string name="low_space_zip_done_kept">Extracted %1$d files. Archive size reduced by %2$s in total; the remainder was kept.</string>
+    <plurals name="low_space_zip_done_deleted">
+        <item quantity="one">Extracted %1$d file. Archive size reduced by %2$s in total; the empty archive was removed.</item>
+        <item quantity="other">Extracted %1$d files. Archive size reduced by %2$s in total; the empty archive was removed.</item>
+    </plurals>
+    <plurals name="low_space_zip_done_kept">
+        <item quantity="one">Extracted %1$d file. Archive size reduced by %2$s in total; the remainder was kept.</item>
+        <item quantity="other">Extracted %1$d files. Archive size reduced by %2$s in total; the remainder was kept.</item>
+    </plurals>
     <string name="low_space_zip_pause">Pause</string>
     <string name="low_space_zip_resume">Resume</string>
     <string name="low_space_zip_discard">Discard</string>
     <string name="low_space_zip_pending_title">Molt · Interrupted low-space job</string>
-    <string name="low_space_zip_pending_subtitle">%1$s (%2$d / %3$d files)</string>
     <string name="low_space_zip_err_encrypted">Encrypted archive. Enter the password to extract in low-space mode.</string>
     <string name="low_space_zip_err_password_required">Password required for this encrypted archive.</string>
     <string name="low_space_zip_err_wrong_password">Wrong password or failed authentication check. Archive was not shrunk.</string>
@@ -53,7 +58,6 @@
     <string name="low_space_zip_err_recovery_path_conflict">The archive or its output overlaps paths reserved for Molt recovery.</string>
     <string name="low_space_zip_err_unsupported_entry">The archive contains a special filesystem entry, such as a device or pipe, that Molt cannot extract.</string>
     <string name="low_space_zip_preflight_refused">Molt unavailable: %1$s</string>
-    <string name="low_space_zip_preflight_checking">Checking Molt compatibility…</string>
     <string name="low_space_zip_standard_options">Standard options</string>
     <string name="low_space_zip_err_empty">Archive is empty.</string>
     <string name="low_space_zip_err_conflict">A file with the same name and different contents already exists in the destination folder.</string>
@@ -65,7 +69,6 @@
     <string name="low_space_zip_err_staging_limit">Molt has reached its staging evidence limit. Unverified temporary files and records were preserved. Restore the original storage and retry the same job; do not delete unknown .kpart files.</string>
     <string name="low_space_zip_err_access_unavailable">Molt could not verify access to the archive or destination.</string>
     <string name="low_space_zip_err_io">Storage read/write failed.</string>
-    <string name="low_space_zip_open_subtitle">Available directly in the Extract dialog for archive archives</string>
     <string name="low_space_zip_err_job_pending">Resume the pending archive operation before starting another.</string>
     <string name="low_space_zip_err_service_busy">Wait for other archive operations to finish, then try again.</string>
     <string name="low_space_zip_err_different_volume">Choose a folder on the archive’s storage, or on a selected part’s storage for a mapped set. For recovery, restore the original recorded folder.</string>
@@ -81,7 +84,6 @@
   <string name="low_space_zip_use_nightzuku">Use normal extraction with your existing Nightzuku access. It leaves the original archive intact.</string>
   <string name="low_space_zip_use_root">Use normal extraction with your existing Root access. It leaves the original archive intact.</string>
   <string name="low_space_zip_extract_normal">Extract normally</string>
-  <string name="low_space_zip_copy_fallback_cost">Without atomic publication, the copy fallback may need %1$s.</string>
   <string name="low_space_zip_restore_saved">Restore saved journal</string>
   <string name="low_space_zip_restore_saved_detail">Choose the recorded destination. KArchiver checks the saved evidence first. Restoring the journal does not shrink the archive; Resume is a separate action.</string>
   <string name="low_space_zip_restore_saved_ready">Journal verified and restored. Use Resume when ready.</string>
@@ -93,25 +95,14 @@
   <string name="low_space_zip_via_uid_zero">Root low-space uses an already authorized broker running as UID 0. Choose a writable output on the same volume.</string>
   <string name="low_space_zip_privileged_not_ready">This path or storage capability is not available for low-space. Check the selected output and the already authorized broker.</string>
   <string name="low_space_zip_minimize">Minimize</string>
-  <string name="low_space_check_contents">%1$d files, %2$d folders</string>
-  <string name="low_space_check_normal">Normal extract: %1$s</string>
-  <string name="low_space_check_low">Low-space mode: %1$s</string>
-  <string name="low_space_check_saved">Estimated reduction in space needed: %1$s</string>
-  <string name="low_space_check_fits_low_only">Estimated to fit only with Molt.</string>
-  <string name="low_space_check_fits_normal">Normal extraction is estimated to fit.</string>
-  <string name="low_space_check_short">Estimated shortfall of %1$s even with Molt.</string>
+  <string name="low_space_check_contents">%1$s, %2$s</string>
   <string name="low_space_check_label_normal">Normal extract</string>
   <string name="low_space_check_label_low">Molt</string>
   <string name="low_space_check_label_copy_fallback">Copy fallback</string>
-  <string name="low_space_check_label_saved">Estimated reduction in space needed</string>
-  <string name="low_space_check_label_available">Free space at destination</string>
   <string name="low_space_check_copy_fallback_note">Copy fallback applies only if atomic replace is unavailable.</string>
   <string name="low_space_check_estimate_note">Estimates only; no space is reserved. Space freed on other storage volumes does not count toward the destination.</string>
   <string name="low_space_zip_mode_standard">Standard</string>
   <string name="low_space_zip_mode_low_space">Molt</string>
-  <string name="low_space_zip_space_compact">Est. need %1$s · Free %2$s</string>
-  <string name="low_space_zip_space_fits_low_compact">Est. fits with Molt · Free %1$s</string>
-  <string name="low_space_zip_space_short_compact">Est. short by %1$s · Free %2$s</string>
     <string name="low_space_zip_via_saf">SAF source · Molt shrinks the selected document. Output is written directly to a writable folder on the same volume. The empty archive is kept.</string>
   <string name="low_space_zip_saved_recovery">Saved Molt recovery</string>
   <string name="low_space_zip_open_recovery">Open recovery</string>
@@ -129,11 +120,20 @@
   <string name="low_space_zip_active_cut">A cut was interrupted. Recovery checks the recorded source and outputs before completing it or restoring the previous archive ending.</string>
   <string name="low_space_zip_split_notice">Molt supports verified numbered archive sets, including explicitly selected folders. All selected parts belong to the operation; empty retired volumes are kept.</string>
   <string name="low_space_zip_split_first_only">To use Molt on a supported numbered split archive, select its first volume.</string>
-  <string name="low_space_zip_split_group">%1$d volumes · %2$s total</string>
-  <string name="low_space_zip_split_recovery">Recorded group: %1$d volumes; selected anchor %2$s</string>
+  <plurals name="low_space_zip_split_group">
+      <item quantity="one">%1$d volume · %2$s total</item>
+      <item quantity="other">%1$d volumes · %2$s total</item>
+  </plurals>
+  <plurals name="low_space_zip_split_recovery">
+      <item quantity="one">Recorded group: %1$d volume; selected anchor %2$s</item>
+      <item quantity="other">Recorded group: %1$d volumes; selected anchor %2$s</item>
+  </plurals>
   <string name="low_space_zip_split_direct_only">Split-volume Molt requires direct read/write access to every selected volume. You can write output on the device of any explicitly selected volume. Space freed on other devices does not increase available output space.</string>
   <string name="low_space_zip_split_confirm_title">Shrink the complete volume set?</string>
-  <string name="low_space_zip_split_confirm_message">Molt will permanently shrink all %1$d volumes belonging to %2$s (%3$s total) after verifying each batch. Empty retired volumes are kept. Back up important data first. Continue only if this is the entire selected archive set.</string>
+  <plurals name="low_space_zip_split_confirm_message">
+      <item quantity="one">Molt will permanently shrink the %1$d volume belonging to %2$s (%3$s total) after verifying each batch. Empty retired volumes are kept. Back up important data first. Continue only if this is the entire selected archive set.</item>
+      <item quantity="other">Molt will permanently shrink all %1$d volumes belonging to %2$s (%3$s total) after verifying each batch. Empty retired volumes are kept. Back up important data first. Continue only if this is the entire selected archive set.</item>
+  </plurals>
   <string name="low_space_zip_mutation_blocked">This operation would overlap saved Molt recovery evidence. Open Processes to resume or move the journal aside first.</string>
   <string name="low_space_zip_mutation_active">Molt is currently extracting or recovering. Pause or finish it before changing files.</string>
   <string name="low_space_zip_backup_recoveries">Saved recovery backups</string>
@@ -171,7 +171,6 @@
   <string name="space_check_shortfall">Estimated shortfall</string>
   <string name="space_check_capacity_unknown">Free space could not be verified.</string>
   <string name="space_check_requirement_unknown">Required space could not be verified.</string>
-  <string name="space_check_staging_note">Staging may coexist with output. If storage independence is not proven, the estimate charges the combined demand to both budgets.</string>
   <string name="space_check_actor_root">Root</string>
   <string name="space_check_actor_shizuku">Shizuku</string>
   <string name="space_check_actor_nightzuku">Nightzuku</string>

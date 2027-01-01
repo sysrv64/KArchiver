@@ -38,7 +38,6 @@
     <string name="browser_moved_to_trash">Перемещено в Корзину</string>
     <string name="browser_deleted">Удалено</string>
     <string name="browser_delete_failed">Не удалось удалить</string>
-    <string name="browser_could_not_move_to_trash">Не удалось переместить в Корзину</string>
     <string name="browser_could_not_move_to_trash_list">Не удалось переместить в Корзину: %1$s</string>
     <string name="browser_trash_restore_hint">Вы сможете восстановить их из Корзины позже.</string>
     <string name="browser_delete_irreversible">Это действие необратимо.</string>
@@ -55,7 +54,7 @@
         <item quantity="other">Удалить %1$d элементов?</item>
     </plurals>
     <plurals name="browser_conflict_items_exist">
-        <item quantity="one">Элемент уже существует</item>
+        <item quantity="one">%1$d элемент уже существует</item>
         <item quantity="few">%1$d элемента уже существует</item>
         <item quantity="many">%1$d элементов уже существует</item>
         <item quantity="other">%1$d элементов уже существует</item>
@@ -74,7 +73,6 @@
     <string name="browser_password_aes_note">Защита паролем использует AES-256 для ZIP и 7Z.</string>
     <string name="browser_password_unsupported">Пароль не поддерживается для архивов %1$s.</string>
     <string name="browser_will_be_created">Будет создано: %1$s</string>
-    <string name="browser_default_archive_name">архив.zip</string>
     <string name="browser_default_archive_base">архив</string>
     <string name="browser_archive_created">Архив создан</string>
     <string name="browser_compression_failed">Сжатие не удалось</string>
@@ -132,18 +130,23 @@
         <item quantity="many">Архив в порядке (%1$d записей)</item>
         <item quantity="other">Архив в порядке (%1$d записей)</item>
     </plurals>
-    <string name="browser_archive_damaged">Архив повреждён (%1$d из %2$d записей не прошли проверку)</string>
+    <plurals name="browser_archive_damaged">
+        <item quantity="one">Архив повреждён (%1$d из %2$d записи не прошли проверку)</item>
+        <item quantity="few">Архив повреждён (%1$d из %2$d записей не прошли проверку)</item>
+        <item quantity="many">Архив повреждён (%1$d из %2$d записей не прошли проверку)</item>
+        <item quantity="other">Архив повреждён (%1$d из %2$d записей не прошли проверку)</item>
+    </plurals>
     <string name="browser_failure_line">%1$s: %2$s</string>
     <plurals name="browser_and_more_failures">
-        <item quantity="one">...и ещё %1$d</item>
-        <item quantity="few">...и ещё %1$d</item>
-        <item quantity="many">...и ещё %1$d</item>
-        <item quantity="other">...и ещё %1$d</item>
+        <item quantity="one">…и ещё %1$d</item>
+        <item quantity="few">…и ещё %1$d</item>
+        <item quantity="many">…и ещё %1$d</item>
+        <item quantity="other">…и ещё %1$d</item>
     </plurals>
     <string name="browser_verify_with_password">Проверить с паролем</string>
-    <string name="browser_working">Работа...</string>
+    <string name="browser_working">Работа…</string>
     <string name="browser_working_with_archive">Работа с архивом</string>
-    <string name="browser_verifying_archive">Проверка архива...</string>
+    <string name="browser_verifying_archive">Проверка архива…</string>
     <string name="browser_compressing">Сжатие архива</string>
     <string name="browser_extracting">Извлечение архива</string>
     <string name="browser_progress_of">%1$s / %2$s • %3$d%%</string>
@@ -151,7 +154,6 @@
     <string name="browser_hide_password">Скрыть пароль</string>
     <string name="browser_show_password">Показать пароль</string>
     <string name="browser_unlock">Разблокировать</string>
-    <string name="browser_loading">Загрузка</string>
     <string name="browser_path">Путь</string>
     <string name="browser_unknown">Неизвестно</string>
     <string name="browser_modified">Изменён</string>
@@ -163,9 +165,6 @@
     <string name="browser_octal_mode">Восьмеричный режим</string>
     <string name="browser_three_octal_digits">Три восьмеричные цифры</string>
     <string name="browser_apply">Применить</string>
-    <string name="browser_set_date">Задать дату</string>
-    <string name="browser_rar_disabled">Поддержка RAR отключена. Включите её в Настройках.</string>
-    <string name="browser_rar_packing_locked">Упаковка RAR заблокирована. Удерживайте строку RAR в Настройках, чтобы разблокировать.</string>
     <string name="browser_another_operation">Другая операция уже выполняется</string>
     <string name="browser_cancelled">Отменено</string>
     <string name="browser_could_not_read_archive">Не удалось прочитать архив</string>
@@ -193,7 +192,7 @@
     <string name="browser_pull_size_skipped">Пропущено: %1$d</string>
     <string name="browser_pull_size_limited">Достигнут лимит подсчёта</string>
       <string name="browser_pull_folder_size_calculating">Подсчёт…</string>
-      <string name="browser_pull_counts">%1$d папок • %2$d файлов</string>
+      <string name="browser_pull_counts">%1$s • %2$s</string>
       <plurals name="browser_pull_folders">
           <item quantity="one">%1$d папка</item>
           <item quantity="few">%1$d папки</item>
@@ -214,7 +213,6 @@
       </plurals>
     <string name="browser_invert_selection">Инвертировать выбор</string>
     <string name="browser_search_history_clear">Очистить</string>
-    <string name="browser_batch_rename_title">Пакетное переименование (%1$d)</string>
     <string name="browser_batch_rename_heading">Пакетное переименование</string>
     <string name="browser_batch_rename_reset">Сбросить</string>
     <string name="browser_batch_rename_tab_pattern">Шаблон</string>
@@ -233,7 +231,12 @@
     <string name="browser_batch_rename_case_upper">ЗАГЛАВНЫЕ</string>
     <string name="browser_batch_rename_case_title">Заглавные</string>
     <string name="browser_batch_rename_preview">Предпросмотр</string>
-    <string name="browser_batch_rename_conflicts">Конфликтов: %1$d</string>
+    <plurals name="browser_batch_rename_conflicts">
+        <item quantity="one">%1$d конфликт</item>
+        <item quantity="few">%1$d конфликта</item>
+        <item quantity="many">%1$d конфликтов</item>
+        <item quantity="other">%1$d конфликтов</item>
+    </plurals>
     <string name="browser_batch_rename_conflict_empty">Имя не может быть пустым</string>
     <string name="browser_batch_rename_conflict_invalid">Содержит недопустимые символы</string>
     <string name="browser_batch_rename_conflict_duplicate">Повторяющееся итоговое имя</string>
@@ -295,7 +298,6 @@
     <string name="browser_change_not_applied">Изменение не применилось: %1$s</string>
     <string name="browser_change_not_verified">Хранилище приняло запрос, но значение не изменилось</string>
     <string name="browser_rename_not_verified">Имя файла не изменилось после операции</string>
-    <string name="browser_selected_size_calculating">%1$s · расчёт…</string>
     <string name="browser_open_elevation">Открыть настройки повышения прав</string>
     <string name="settings_save_incoming">Сохранение входящих архивов</string>
     <string name="settings_save_incoming_subtitle">Показывать «Сохранить в…» для архивов из других приложений. Копия сохраняется без распаковки, оригинал остаётся на месте.</string>
@@ -314,7 +316,6 @@
     </plurals>
     <string name="browser_batch_extract_separate_folders">Отдельные папки</string>
     <string name="browser_batch_extract_separate_folders_sub">Подпапка для каждого архива в %1$s</string>
-    <string name="browser_batch_extract_more">и ещё %1$d</string>
     <string name="browser_batch_extract_subfolder_toggle">Создавать подпапку для каждого архива</string>
     <string name="browser_batch_extract_archives">Архивы</string>
     <string name="browser_batch_extract_skip">Пропустить</string>
@@ -325,9 +326,24 @@
         <item quantity="many">Распаковано %1$d архивов</item>
         <item quantity="other">Распаковано %1$d архивов</item>
     </plurals>
-    <string name="browser_batch_extract_partial">Распаковано %1$d из %2$d архивов (ошибок: %3$d)</string>
-    <string name="browser_batch_extract_partial_pw">Распаковано %1$d из %2$d архивов (нужен пароль: %3$d)</string>
-    <string name="browser_batch_extract_failed_all">Не удалось распаковать архивов: %1$d</string>
+    <plurals name="browser_batch_extract_partial">
+        <item quantity="one">Распаковано %1$d из %2$d архива (ошибок: %3$d)</item>
+        <item quantity="few">Распаковано %1$d из %2$d архивов (ошибок: %3$d)</item>
+        <item quantity="many">Распаковано %1$d из %2$d архивов (ошибок: %3$d)</item>
+        <item quantity="other">Распаковано %1$d из %2$d архивов (ошибок: %3$d)</item>
+    </plurals>
+    <plurals name="browser_batch_extract_partial_pw">
+        <item quantity="one">Распаковано %1$d из %2$d архива (нужен пароль: %3$d)</item>
+        <item quantity="few">Распаковано %1$d из %2$d архивов (нужен пароль: %3$d)</item>
+        <item quantity="many">Распаковано %1$d из %2$d архивов (нужен пароль: %3$d)</item>
+        <item quantity="other">Распаковано %1$d из %2$d архивов (нужен пароль: %3$d)</item>
+    </plurals>
+    <plurals name="browser_batch_extract_failed_all">
+        <item quantity="one">Не удалось распаковать %1$d архив</item>
+        <item quantity="few">Не удалось распаковать %1$d архива</item>
+        <item quantity="many">Не удалось распаковать %1$d архивов</item>
+        <item quantity="other">Не удалось распаковать %1$d архивов</item>
+    </plurals>
     <string name="browser_deep_search_running">Поиск внутри файлов</string>
     <string name="browser_deep_search_paused">Поиск приостановлен</string>
     <string name="browser_deep_search_stopped">Поиск остановлен</string>

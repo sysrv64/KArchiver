@@ -2,6 +2,7 @@
 
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.content.Context
 import android.content.ContentResolver
 import android.net.Uri
@@ -51,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -64,7 +66,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -198,6 +202,7 @@ internal fun BrowserExtractFlows(
     inspectSpace: suspend (SpaceCheckRequest) -> SpaceCheckResult = defaultInspectSpace
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
     val settingsRepo = remember(context) { SettingsRepository(context.applicationContext) }
     val lowSpaceEnabled by remember(settingsRepo) {
@@ -235,7 +240,7 @@ internal fun BrowserExtractFlows(
             mutableStateOf(ExtractDialogMode.OPTIONS)
         }
         var password by remember(file.absolutePath) { mutableStateOf("") }
-        var passwordRevision by remember(file.absolutePath) { mutableStateOf(0) }
+        var passwordRevision by remember(file.absolutePath) { mutableIntStateOf(0) }
         var verifyPassword by remember(file.absolutePath, verify.attempt) { mutableStateOf("") }
         var lowSpaceProgress by remember(file.absolutePath) { mutableStateOf<LowSpaceProgress?>(null) }
         var lowSpaceResult by remember(file.absolutePath) { mutableStateOf<LowSpaceRunResult?>(null) }
@@ -244,7 +249,7 @@ internal fun BrowserExtractFlows(
         var activeSourceIdentity by remember(file.absolutePath) { mutableStateOf<String?>(null) }
         var activeSourceSplitBytes by remember(file.absolutePath) { mutableStateOf<Long?>(null) }
         var activeSourceLengths by remember(file.absolutePath) { mutableStateOf<List<Long>?>(null) }
-        var pendingRefresh by remember(file.absolutePath) { mutableStateOf(0) }
+        var pendingRefresh by remember(file.absolutePath) { mutableIntStateOf(0) }
         var quarantineSnapshot by remember(file.absolutePath) { mutableStateOf<LowSpacePendingStatus?>(null) }
         var chooseSavedRecovery by remember(file.absolutePath) { mutableStateOf(false) }
         var rollbackJob by remember(file.absolutePath) { mutableStateOf<PendingLowSpaceJob?>(null) }
@@ -367,7 +372,7 @@ internal fun BrowserExtractFlows(
             deletionChecked = checkedDeletion != null,
             hasDeletionPlan = deletionPlan != null
         )
-        var spaceRefreshTick by remember(file.absolutePath, checkDestination?.absolutePath) { mutableStateOf(0) }
+        var spaceRefreshTick by remember(file.absolutePath, checkDestination?.absolutePath) { mutableIntStateOf(0) }
         var injectedSpaceRefreshEnabled by remember(file.absolutePath, checkDestination?.absolutePath) { mutableStateOf(false) }
         LaunchedEffect(needsExistingAccess, descriptorSource, isSfx, isSplitPart) {
             if (needsExistingAccess) useLowSpaceMode = false
@@ -533,14 +538,14 @@ internal fun BrowserExtractFlows(
         val savedRecoveries = selectedRecovery?.saved.orEmpty()
         val pendingJob = (pendingStatus as? LowSpacePendingStatus.Pending)?.job
         val pendingForThis = pendingJob != null &&
-            (pendingJob.archivePath == selectedRecovery?.selectedCanonical ||
+            (pendingJob.archivePath == selectedRecovery.selectedCanonical ||
                 (recoveryOnly && pendingJob.archivePath == file.absolutePath))
         val pendingForSelectedMember = pendingForThis || (pendingJob != null &&
-            selectedRecovery?.selectedCanonical?.let { moltJobContainsArchive(pendingJob, it) } == true)
+            selectedRecovery.selectedCanonical?.let { moltJobContainsArchive(pendingJob, it) } == true)
         val conflictStatus = selectedRecovery?.conflictStatus
         val conflictJob = (conflictStatus as? LowSpacePendingStatus.Pending)?.job
         val conflictsWithSelectedMember = conflictJob != null &&
-            selectedRecovery?.selectedCanonical?.let { moltJobContainsArchive(conflictJob, it) } == true
+            selectedRecovery.selectedCanonical?.let { moltJobContainsArchive(conflictJob, it) } == true
         // Opening from Processes is navigation, not authorization. If that row
         // went stale, show the current state and require explicit fresh review
         // before touching a different generation. A successful action in this
@@ -554,7 +559,7 @@ internal fun BrowserExtractFlows(
             pendingStatus != null && pendingStatus != LowSpacePendingStatus.Busy &&
             (if (savedRecoveryLaunch != null && pendingStatus == LowSpacePendingStatus.None)
                 !savedLaunchStillCurrent
-            else !pendingForThis || pendingJob?.journalGeneration != recoveryLaunch?.journalGeneration)
+            else !pendingForThis || pendingJob.journalGeneration != recoveryLaunch.journalGeneration)
         val recoveryPanel = recoveryOnly || pendingForSelectedMember
         val canQuarantine = (pendingStatus is LowSpacePendingStatus.Pending ||
             pendingStatus is LowSpacePendingStatus.Unreadable) &&
@@ -631,7 +636,7 @@ internal fun BrowserExtractFlows(
                                 }
                                 pendingRefresh++
                                 if (result is LowSpaceDiscardResult.Refused) {
-                                    snackbar.showSnackbar(context.getString(lowSpaceFailureRes(result.failure)))
+                                    snackbar.showSnackbar(resources.getString(lowSpaceFailureRes(result.failure)))
                                 } else {
                                     reviewedRecoveryLaunch = true
                                 }
@@ -709,7 +714,7 @@ internal fun BrowserExtractFlows(
                                     reviewedRecoveryLaunch = true
                                     vm.refresh()
                                 }
-                                snackbar.showSnackbar(context.getString(message))
+                                snackbar.showSnackbar(resources.getString(message))
                             } finally {
                                 entered.fill('\u0000')
                                 journalUpdating = false
@@ -782,7 +787,7 @@ internal fun BrowserExtractFlows(
                                                 is LowSpaceRecoveryResult.Refused -> lowSpaceFailureRes(result.failure)
                                                 LowSpaceRecoveryResult.RolledBack -> R.string.low_space_zip_err_journal
                                             }
-                                            snackbar.showSnackbar(context.getString(message))
+                                            snackbar.showSnackbar(resources.getString(message))
                                         } finally {
                                             entered.fill('\u0000')
                                             journalUpdating = false
@@ -868,10 +873,10 @@ internal fun BrowserExtractFlows(
             )
             val appContext = context.applicationContext
             val process = LowSpaceProcessRunner.start(
-                title = "${context.getString(R.string.low_space_zip_toggle_title)}: ${file.name}",
+                title = "${resources.getString(R.string.low_space_zip_toggle_title)}: ${file.name}",
                 destination = dest.absolutePath,
                 initial = initial,
-                genericError = context.getString(R.string.low_space_zip_phase_failed),
+                genericError = resources.getString(R.string.low_space_zip_phase_failed),
                 cleanup = { chosenPassword.fill('\u0000') },
                 attachForeground = { id -> ArchiveService.attachCooperativeTask(appContext, id) },
                 formatFailure = { failure -> appContext.getString(lowSpaceFailureRes(failure)) },
@@ -933,7 +938,7 @@ internal fun BrowserExtractFlows(
                 } finally {
                     // Engine has returned/released its mutation lock. Index only
                     // still-identical committed public files, never a tree.
-                    runCatching { MediaScanHelper.scanPaths(appContext, committedMedia.pathsForScan()) }
+                    bestEffort { MediaScanHelper.scanPaths(appContext, committedMedia.pathsForScan()) }
                 }
                 LowSpaceProcessOutcome(res, operationIdentity)
             }
@@ -988,7 +993,7 @@ internal fun BrowserExtractFlows(
         ) { Any() }
         val observedOrdinarySpace by produceState<RoutedOrdinarySpace?>(null, ordinaryRequest) {
             val dest = checkDestination
-            if (!showSpaceCheck || inspectSpace !== defaultInspectSpace || dest == null) return@produceState
+            if (!showSpaceCheck || inspectSpace !== defaultInspectSpace) return@produceState
             val cacheDirectory = vm.repository.tempDir
             observeBrowserOrdinarySpace(
                 inspect = {
@@ -1039,7 +1044,7 @@ internal fun BrowserExtractFlows(
             val inspected = activeMoltInspection
             val budget = inspected?.checkerBudget
             val dest = checkDestination
-            if (!checkMoltSpace || !showSpaceCheck || inspected == null || budget == null || dest == null) return@produceState
+            if (!checkMoltSpace || !showSpaceCheck || inspected == null || budget == null) return@produceState
             observeSpaceCheck(
                 inspect = {
                     val need = inspected.plan.lowSpaceRequiredBytes
@@ -1071,7 +1076,7 @@ internal fun BrowserExtractFlows(
             )
         }
         val currentMoltSpace = observedMoltSpace?.takeIf { it.request === inspectionRequest }?.result
-        val moltBudgetUnavailable = lowSpacePlan?.eligible == true && activeMoltInspection?.checkerBudget == null
+        val moltBudgetUnavailable = lowSpacePlan?.eligible == true && activeMoltInspection.checkerBudget == null
         // A non-cooperative descriptor/inspection must not leave the checker
         // spinning forever. The timer belongs to the display request: a late
         // result cannot re-authorize an operation or survive a refresh.
@@ -1181,7 +1186,7 @@ internal fun BrowserExtractFlows(
 
         splitConfirmation?.let { confirmation ->
             val stillCurrent = activeMoltInspection?.request === confirmation.inspectionToken &&
-                activeMoltInspection?.identity == confirmation.identity &&
+                activeMoltInspection.identity == confirmation.identity &&
                 checkDestination == confirmation.destination && useLowSpaceMode &&
                 recoveryControls.canStartFresh && !journalUpdating
             AlertDialog(
@@ -1190,8 +1195,8 @@ internal fun BrowserExtractFlows(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            stringResource(
-                                R.string.low_space_zip_split_confirm_message,
+                            pluralStringResource(
+                                R.plurals.low_space_zip_split_confirm_message, confirmation.volumeCount,
                                 confirmation.volumeCount,
                                 file.name,
                                 formatBytes(confirmation.totalBytes)
@@ -1421,8 +1426,8 @@ internal fun BrowserExtractFlows(
                                         val group = shown.sourceIdentity?.let(::parseMoltVolumeIdentity)
                                         if (group != null) {
                                             Text(
-                                                stringResource(
-                                                    R.string.low_space_zip_split_recovery,
+                                                pluralStringResource(
+                                                    R.plurals.low_space_zip_split_recovery, group.inodes.size,
                                                     group.inodes.size, File(shown.archivePath).name
                                                 ),
                                                 style = MaterialTheme.typography.bodySmall
@@ -1495,8 +1500,8 @@ internal fun BrowserExtractFlows(
                                         val physicalBytes = activeMoltInspection?.groupBytes
                                         if (activeVolumeGroup != null && physicalBytes != null && lowSpacePlan?.eligible == true) {
                                             Text(
-                                                stringResource(
-                                                    R.string.low_space_zip_split_group, activeVolumeGroup.inodes.size,
+                                                pluralStringResource(
+                                                    R.plurals.low_space_zip_split_group, activeVolumeGroup.inodes.size, activeVolumeGroup.inodes.size,
                                                     formatBytes(physicalBytes)
                                                 ),
                                                 style = MaterialTheme.typography.bodySmall
@@ -1527,7 +1532,7 @@ internal fun BrowserExtractFlows(
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             if (descriptorSource) {
                                                 val title = when {
-                                                    displayAccess?.route == LowSpaceRoute.SAF_SOURCE -> R.string.low_space_zip_via_saf
+                                                    displayAccess.route == LowSpaceRoute.SAF_SOURCE -> R.string.low_space_zip_via_saf
                                                     elevationMode == "root" -> R.string.low_space_zip_via_uid_zero
                                                     elevationMode == "nightzuku" -> R.string.low_space_zip_via_nightzuku
                                                     else -> R.string.low_space_zip_via_shizuku
@@ -1616,7 +1621,7 @@ internal fun BrowserExtractFlows(
 
                                 if (recoverySupported && (
                                         pendingStatus == null || pendingStatus == LowSpacePendingStatus.Busy ||
-                                            (pendingStatus is LowSpacePendingStatus.Pending && selectedRecovery?.selectedCanonical == null)
+                                            (pendingStatus is LowSpacePendingStatus.Pending && selectedRecovery.selectedCanonical == null)
                                     )
                                 ) {
                                     Text(
@@ -1659,7 +1664,7 @@ internal fun BrowserExtractFlows(
                                 }
                                 if (recoveryControls.canRecover && pendingForThis && !staleRecoveryLaunch && !journalUpdating &&
                                     canRollbackMoltRecovery(
-                                        pendingStatus, pendingJob?.sourceIdentity?.let(::savedLowSpaceActor) != null
+                                        pendingStatus, pendingJob.sourceIdentity?.let(::savedLowSpaceActor) != null
                                     )
                                 ) {
                                     TextButton(onClick = { rollbackJob = pendingJob }) {
@@ -1709,7 +1714,7 @@ internal fun BrowserExtractFlows(
                                             if (displayRetainsMetadata && !isSfx) {
                                                 Text(
                                                     stringResource(
-                                                        if (displayLowSpacePlan?.hasExecutablePrefix == true)
+                                                        if (displayLowSpacePlan.hasExecutablePrefix)
                                                             R.string.low_space_zip_preserved_pe
                                                         else R.string.low_space_zip_preserve_metadata
                                                     ),
@@ -1871,10 +1876,10 @@ internal fun BrowserExtractFlows(
                             if (pendingForThis) {
                                 Button(
                                     enabled = canResumeHere && !journalUpdating,
-                                    onClick = { pendingJob?.let { launchLowSpace(File(it.destDir), resumeOnly = true) } }
+                                    onClick = { launchLowSpace(File(pendingJob.destDir), resumeOnly = true) }
                                 ) {
                                     Text(stringResource(
-                                        if (pendingJob?.finalCleanupAuthorized == true) R.string.low_space_zip_finish_cleanup
+                                        if (pendingJob.finalCleanupAuthorized) R.string.low_space_zip_finish_cleanup
                                         else R.string.low_space_zip_resume
                                     ))
                                 }
@@ -2363,7 +2368,7 @@ private suspend fun classifyExtractStorage(
         (requiredRoute == null && (forceProviderSource || !accessibleSource)))
     val document = if (directOutput && !forceProviderOutput && needsProvider &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-        source != null && archive.absolutePath == source && !isAndroidSystemPath(source)
+        archive.absolutePath == source && !isAndroidSystemPath(source)
     ) SafLowSpaceArchiveAccess.resolveDocument(grants, archive, volumes) else null
     val route = chooseMoltStorageRoute(
         directOutput = directOutput,
@@ -2495,7 +2500,7 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
             source.inode, source.writable, source::verifyNamedSource
         )
     } catch (e: Exception) {
-        runCatching { source.descriptor.close() }
+        bestEffort { source.descriptor.close() }
         return null
     }
     return access.use {

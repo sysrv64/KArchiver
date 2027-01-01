@@ -32,7 +32,6 @@
     <string name="browser_moved_to_trash">已移入回收站</string>
     <string name="browser_deleted">已删除</string>
     <string name="browser_delete_failed">删除失败</string>
-    <string name="browser_could_not_move_to_trash">无法移入回收站</string>
     <string name="browser_could_not_move_to_trash_list">无法移入回收站：%1$s</string>
     <string name="browser_trash_restore_hint">您可以稍后从回收站恢复。</string>
     <string name="browser_delete_irreversible">此操作无法撤销。</string>
@@ -56,7 +55,6 @@
     <string name="browser_password_aes_note">密码保护对 ZIP 和 7Z 使用 AES-256。</string>
     <string name="browser_password_unsupported">%1$s 压缩包不支持密码。</string>
     <string name="browser_will_be_created">将创建：%1$s</string>
-    <string name="browser_default_archive_name">压缩包.zip</string>
     <string name="browser_default_archive_base">压缩包</string>
     <string name="browser_archive_created">压缩包已创建</string>
     <string name="browser_compression_failed">压缩失败</string>
@@ -108,15 +106,17 @@
     <plurals name="browser_archive_ok">
         <item quantity="other">压缩包正常（%1$d 个条目）</item>
     </plurals>
-    <string name="browser_archive_damaged">压缩包已损坏（%1$d/%2$d 个条目校验失败）</string>
+    <plurals name="browser_archive_damaged">
+        <item quantity="other">压缩包已损坏（%1$d/%2$d 个条目校验失败）</item>
+    </plurals>
     <string name="browser_failure_line">%1$s: %2$s</string>
     <plurals name="browser_and_more_failures">
         <item quantity="other">…还有 %1$d 个</item>
     </plurals>
     <string name="browser_verify_with_password">使用密码校验</string>
-    <string name="browser_working">处理中...</string>
+    <string name="browser_working">处理中…</string>
     <string name="browser_working_with_archive">正在处理压缩包</string>
-    <string name="browser_verifying_archive">正在校验压缩包...</string>
+    <string name="browser_verifying_archive">正在校验压缩包…</string>
     <string name="browser_compressing">正在压缩</string>
     <string name="browser_extracting">正在解压</string>
     <string name="browser_progress_of">%1$s / %2$s • %3$d%%</string>
@@ -124,7 +124,6 @@
     <string name="browser_hide_password">隐藏密码</string>
     <string name="browser_show_password">显示密码</string>
     <string name="browser_unlock">解锁</string>
-    <string name="browser_loading">加载中</string>
     <string name="browser_path">路径</string>
     <string name="browser_unknown">未知</string>
     <string name="browser_modified">修改时间</string>
@@ -136,9 +135,6 @@
     <string name="browser_octal_mode">八进制模式</string>
     <string name="browser_three_octal_digits">三位八进制数字</string>
     <string name="browser_apply">应用</string>
-    <string name="browser_set_date">设置日期</string>
-    <string name="browser_rar_disabled">RAR 支持已禁用。请在设置中启用。</string>
-    <string name="browser_rar_packing_locked">RAR 打包已锁定。长按设置中的 RAR 一栏即可解锁。</string>
     <string name="browser_another_operation">另一项操作正在进行中</string>
     <string name="browser_cancelled">已取消</string>
     <string name="browser_could_not_read_archive">无法读取压缩包</string>
@@ -166,7 +162,7 @@
     <string name="browser_pull_size_skipped">已跳过：%1$d</string>
     <string name="browser_pull_size_limited">已达到扫描上限</string>
       <string name="browser_pull_folder_size_calculating">计算中…</string>
-      <string name="browser_pull_counts">%1$d 个文件夹 • %2$d 个文件</string>
+      <string name="browser_pull_counts">%1$s • %2$s</string>
       <plurals name="browser_pull_folders">
           <item quantity="other">%1$d 个文件夹</item>
       </plurals>
@@ -178,7 +174,6 @@
       </plurals>
     <string name="browser_invert_selection">反选</string>
     <string name="browser_search_history_clear">清除</string>
-    <string name="browser_batch_rename_title">批量重命名（%1$d）</string>
     <string name="browser_batch_rename_heading">批量重命名</string>
     <string name="browser_batch_rename_reset">重置</string>
     <string name="browser_batch_rename_tab_pattern">模板</string>
@@ -197,7 +192,9 @@
     <string name="browser_batch_rename_case_upper">大写</string>
     <string name="browser_batch_rename_case_title">首字母大写</string>
     <string name="browser_batch_rename_preview">预览</string>
-    <string name="browser_batch_rename_conflicts">%1$d 处冲突</string>
+    <plurals name="browser_batch_rename_conflicts">
+        <item quantity="other">%1$d 处冲突</item>
+    </plurals>
     <string name="browser_batch_rename_conflict_empty">名称不能为空</string>
     <string name="browser_batch_rename_conflict_invalid">包含无效字符</string>
     <string name="browser_batch_rename_conflict_duplicate">目标名称重复</string>
@@ -256,7 +253,6 @@
     <string name="browser_change_not_applied">更改未生效：%1$s</string>
     <string name="browser_change_not_verified">存储已接受请求，但值未发生变化</string>
     <string name="browser_rename_not_verified">操作后文件名未发生变化</string>
-    <string name="browser_selected_size_calculating">%1$s · 正在计算…</string>
     <string name="browser_open_elevation">打开提权设置</string>
     <string name="settings_save_incoming">保存外部压缩包</string>
     <string name="settings_save_incoming_subtitle">从其他应用打开压缩包时显示“保存到…”。保留原文件，无需解压即可保存副本。</string>
@@ -272,7 +268,6 @@
     </plurals>
     <string name="browser_batch_extract_separate_folders">分别解压到子文件夹</string>
     <string name="browser_batch_extract_separate_folders_sub">在 %1$s 中为每个压缩包创建子文件夹</string>
-    <string name="browser_batch_extract_more">另有 %1$d 个</string>
     <string name="browser_batch_extract_subfolder_toggle">为每个压缩包创建子文件夹</string>
     <string name="browser_batch_extract_archives">压缩包</string>
     <string name="browser_batch_extract_skip">跳过</string>
@@ -280,9 +275,15 @@
     <plurals name="browser_batch_extract_done">
         <item quantity="other">已解压 %1$d 个压缩包</item>
     </plurals>
-    <string name="browser_batch_extract_partial">已解压 %1$d / %2$d 个压缩包（失败 %3$d 个）</string>
-    <string name="browser_batch_extract_partial_pw">已解压 %1$d / %2$d 个压缩包（%3$d 个需要密码）</string>
-    <string name="browser_batch_extract_failed_all">无法解压 %1$d 个压缩包</string>
+    <plurals name="browser_batch_extract_partial">
+        <item quantity="other">已解压 %1$d / %2$d 个压缩包（失败 %3$d 个）</item>
+    </plurals>
+    <plurals name="browser_batch_extract_partial_pw">
+        <item quantity="other">已解压 %1$d / %2$d 个压缩包（%3$d 个需要密码）</item>
+    </plurals>
+    <plurals name="browser_batch_extract_failed_all">
+        <item quantity="other">无法解压 %1$d 个压缩包</item>
+    </plurals>
     <string name="browser_deep_search_running">正在搜索文件内容</string>
     <string name="browser_deep_search_paused">搜索已暂停</string>
     <string name="browser_deep_search_stopped">搜索已停止</string>

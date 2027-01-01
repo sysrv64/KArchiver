@@ -22,12 +22,9 @@
 <string name="library_drawer_guide_prompt_body">Watch a quick animated guide to menu tabs and favorites?</string>
 <string name="library_drawer_guide_start">Start guide</string>
 <string name="library_drawer_guide_skip">Skip</string>
-<string name="library_drawer_guide_badge_remove">Remove tab</string>
-<string name="library_drawer_guide_badge_add">Add tab</string>
     <string name="library_progress_status">%1$s • %2$d%%</string>
     <string name="library_recents_title">Recents</string>
     <string name="library_desc_back">Back</string>
-    <string name="library_desc_rescan">Rescan</string>
     <string name="library_recents_scanning_storage">Scanning storage…</string>
     <string name="library_recents_folder">Folder</string>
     <string name="library_recents_file">File</string>
@@ -42,8 +39,6 @@
     <string name="library_history_filter_all">All</string>
     <string name="library_history_filter_folders">Folders</string>
     <string name="library_history_filter_files">Files</string>
-    <string name="library_desc_newest_first">Newest first</string>
-    <string name="library_desc_oldest_first">Oldest first</string>
     <string name="library_open_in_folder">Open in folder</string>
     <string name="library_file_location_unavailable">This file is missing or its folder is inaccessible</string>
     <string name="library_file_highlighted">Highlighted file</string>
@@ -136,9 +131,6 @@
         <item quantity="one">Permanently delete 1 item? This cannot be undone.</item>
         <item quantity="other">Permanently delete all %1$d items? This cannot be undone.</item>
     </plurals>
-    <string name="library_native_fallback_title">Limited mode</string>
-    <string name="library_native_fallback_message">The native archive engine could not be loaded, so KArchiver switched to a limited built-in fallback. It only creates and opens plain ZIP archives, and password-protected archives are not supported.</string>
-    <string name="library_native_fallback_ok">Got it</string>
     <string name="library_recents_filter_archives">All archives</string>
     <string name="library_recents_filter_today">Today</string>
     <string name="library_recents_filter_apks">APKs</string>

@@ -13,6 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -71,7 +73,7 @@ class MainActivity : ComponentActivity() {
             // The root saves an already-presented incoming surface. A transfer
             // not handed to it yet belongs to the Activity until resolved.
             incomingFile.value = savedInstanceState.getString(STATE_PENDING_INCOMING_FILE)?.let(::File)
-            savedInstanceState.getString(STATE_RESOLVING_INCOMING_URI)?.let { resolveIncomingUri(Uri.parse(it)) }
+            savedInstanceState.getString(STATE_RESOLVING_INCOMING_URI)?.let { resolveIncomingUri(it.toUri()) }
         }
         val cachedTheme = readCachedThemePrefs()
         setContent {
@@ -199,7 +201,7 @@ class MainActivity : ComponentActivity() {
         }
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         if (prefs.getBoolean(KEY_NOTIF_PERM_REQUESTED, false)) return
-        prefs.edit().putBoolean(KEY_NOTIF_PERM_REQUESTED, true).apply()
+        prefs.edit { putBoolean(KEY_NOTIF_PERM_REQUESTED, true) }
         requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 

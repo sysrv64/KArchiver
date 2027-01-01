@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.data.bestEffort
 import com.kerneldroid.karchiver.data.archive.ArchivePassword
 import com.kerneldroid.karchiver.data.archive.withChars
 import android.content.Context
@@ -188,7 +189,7 @@ class ArchiveExplorerViewModel(
         val elevationChanged = elevationMode != this.elevationMode
         if (passwordChanged) {
             configuredPassword = password
-            replacePassword(password?.duplicate())
+            replacePassword(password.duplicate())
         }
         if (elevationChanged) {
             this.elevationMode = elevationMode
@@ -213,7 +214,7 @@ class ArchiveExplorerViewModel(
     private fun scheduleCleanup(dir: File?) {
         if (dir == null) return
         cleanupScope.launch {
-            runCatching { deleteSingle(dir) }
+            bestEffort { deleteSingle(dir) }
         }
     }
 
@@ -234,7 +235,7 @@ class ArchiveExplorerViewModel(
         loadJob?.cancel()
         val taskId = activeTaskId
         if (taskId > 0L) {
-            runCatching {
+            bestEffort {
                 if (RustBridge.isLoaded()) {
                     RustBridge.cancelTask(taskId)
                 }
@@ -458,7 +459,7 @@ class ArchiveExplorerViewModel(
 
     private fun releaseWakeLock(wl: PowerManager.WakeLock?) {
         if (wl == null) return
-        runCatching {
+        bestEffort {
             if (wl.isHeld) wl.release()
         }
     }
@@ -749,6 +750,7 @@ class ArchiveExplorerViewModel(
 
     /** Only the user-chosen external handoff uses this small-file read path.
      * Ordinary extraction, tree copy and compression retain their mutation owner. */
+    @androidx.annotation.RequiresApi(29)
     internal suspend fun stageIsolatedHandoff(paths: List<String>, destDir: File): Boolean =
         withArchivePasswordRetry(R.string.archive_extract_entries_failed) {
             runHeavyOp(withTaskId = false) {

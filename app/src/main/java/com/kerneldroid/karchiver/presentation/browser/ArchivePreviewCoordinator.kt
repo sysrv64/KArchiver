@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.data.bestEffort
 import androidx.annotation.StringRes
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage
@@ -106,7 +107,7 @@ internal class ArchivePreviewCoordinator(
     ) {
         val prevTaskId = verifyTaskId
         if (prevTaskId != 0L) {
-            runCatching { RustBridge.cancelTask(prevTaskId) }
+            bestEffort { RustBridge.cancelTask(prevTaskId) }
         }
         verifyJob?.cancel()
         val token = ++verifyToken
@@ -154,7 +155,7 @@ internal class ArchivePreviewCoordinator(
         val tid = verifyTaskId
         verifyTaskId = 0L
         if (tid != 0L) {
-            runCatching { RustBridge.cancelTask(tid) }
+            bestEffort { RustBridge.cancelTask(tid) }
         }
         verifyJob?.cancel()
         verifyJob = null
@@ -165,7 +166,7 @@ internal class ArchivePreviewCoordinator(
     fun cancelActiveVerify() {
         val tid = verifyTaskId
         if (tid != 0L) {
-            runCatching { RustBridge.cancelTask(tid) }
+            bestEffort { RustBridge.cancelTask(tid) }
         }
         verifyJob?.cancel()
         if (_verify.value.isLoading) {

@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteException
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.CopyItem
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.bestEffort
 import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.canonicalPathSafe
@@ -157,7 +158,7 @@ class TrashRepository private constructor(
         if (!marker.exists()) {
             val createdMarker = runCatching { marker.createNewFile() }.getOrDefault(false)
             if (!createdMarker) {
-                runCatching { safBridge.createFile(root, ".nomedia", volumes) }
+                bestEffort { safBridge.createFile(root, ".nomedia", volumes) }
             }
         }
         val name = file.name.ifEmpty { id }
@@ -207,7 +208,7 @@ class TrashRepository private constructor(
             }
         } catch (t: Throwable) {
             if (complete) withContext(NonCancellable) {
-                runCatching {
+                bestEffort {
                     File(entryDir, TRASH_META_FILE_NAME).delete()
                     if (relocate(dest, file, elevated, volumes)) removeEntryDir(entry, elevated, volumes)
                 }
@@ -358,10 +359,7 @@ class TrashRepository private constructor(
         var restored = 0
         val failures = ArrayList<String>()
         for (entry in entries) {
-            restore(entry, elevated).fold(
-                onSuccess = { restored++ },
-                onFailure = { failures.add(entry.name) }
-            )
+            if (restore(entry, elevated).isSuccess) restored++ else failures.add(entry.name)
         }
         return restored to failures
     }
@@ -370,10 +368,7 @@ class TrashRepository private constructor(
         var deleted = 0
         val failures = ArrayList<String>()
         for (entry in entries) {
-            deletePermanently(entry, elevated).fold(
-                onSuccess = { deleted++ },
-                onFailure = { failures.add(entry.name) }
-            )
+            if (deletePermanently(entry, elevated).isSuccess) deleted++ else failures.add(entry.name)
         }
         return deleted to failures
     }
@@ -476,7 +471,7 @@ class TrashRepository private constructor(
         if (existsNoFollow(meta)) {
             if (!runCatching { meta.delete() }.getOrDefault(false)) {
                 elevatedForWrite(elevated, meta)?.deleteRecursively(listOf(meta))
-                if (existsNoFollow(meta)) runCatching { safBridge.deleteTargets(listOf(meta), volumes) }
+                if (existsNoFollow(meta)) bestEffort { safBridge.deleteTargets(listOf(meta), volumes) }
             }
         }
         val removed = runCatching { if (dir.list()?.isEmpty() == true) dir.delete() else false }.getOrDefault(false)
@@ -487,7 +482,7 @@ class TrashRepository private constructor(
             }
             val safRemaining = safBridge.itemsFor(dir, volumes)
             if (safRemaining != null && safRemaining.isEmpty()) {
-                runCatching { safBridge.deleteTargets(listOf(dir), volumes) }
+                bestEffort { safBridge.deleteTargets(listOf(dir), volumes) }
             }
         }
     }
@@ -516,7 +511,7 @@ internal suspend fun relocateViaElevated(elevated: ElevatedFS, src: File, dst: F
     // A failed unlink of a still-present file is reversible. A recursive
     // delete can fail after removing some children, so retain that full copy.
     if (!src.isFile) throw SourceCleanupIncomplete()
-    runCatching { elevated.deleteRecursively(listOf(dst)) }
+    bestEffort { elevated.deleteRecursively(listOf(dst)) }
     return false
 }
 

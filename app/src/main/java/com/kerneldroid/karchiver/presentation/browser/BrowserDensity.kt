@@ -40,8 +40,8 @@ internal fun CompactChipStrip(content: @Composable () -> Unit) {
 
 internal fun chipSpacing(compact: Boolean): Dp = if (compact) CompactChipSpacing else 8.dp
 internal fun chipIconSize(compact: Boolean): Dp = if (compact) CompactChipIconSize else 18.dp
-internal fun compactChipModifier(compact: Boolean): Modifier =
-    if (compact) Modifier.heightIn(min = CompactChipHeight) else Modifier
+internal fun Modifier.compactChipModifier(compact: Boolean): Modifier =
+    if (compact) heightIn(min = CompactChipHeight) else this
 
 @Composable
 internal fun compactChipTextStyle(compact: Boolean): TextStyle =

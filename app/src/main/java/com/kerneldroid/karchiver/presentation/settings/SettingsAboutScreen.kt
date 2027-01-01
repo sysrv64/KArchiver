@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.settings
 
+import com.kerneldroid.karchiver.data.bestEffort
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.Icon
@@ -40,6 +41,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +83,7 @@ fun SettingsAboutScreen(
 ) {
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
+    val resources = LocalResources.current
     val logScope = rememberCoroutineScope()
     var savingLogs by remember { mutableStateOf(false) }
     var logResult by remember { mutableStateOf<String?>(null) }
@@ -173,8 +176,8 @@ fun SettingsAboutScreen(
                         logScope.launch {
                             val content = LogReport.collect(context)
                             val file = LogReport.save(context, content)
-                            logResult = if (file != null) context.getString(R.string.settings_log_saved, file.absolutePath)
-                            else context.getString(R.string.settings_log_save_failed)
+                            logResult = if (file != null) resources.getString(R.string.settings_log_saved, file.absolutePath)
+                            else resources.getString(R.string.settings_log_save_failed)
                             savingLogs = false
                         }
                     },
@@ -284,52 +287,52 @@ fun SettingsAboutScreen(
                         logScope.launch {
                             val appCtx = context.applicationContext
                             withContext(Dispatchers.IO) {
-                                runCatching { TaskManager.cancelAll() }
-                                runCatching {
+                                bestEffort { TaskManager.cancelAll() }
+                                bestEffort {
                                     SettingsRepository(appCtx).resetAll(keepDrawerGuide = true)
                                 }
-                                runCatching { HistoryRepository.get(appCtx).clear() }
-                                runCatching {
+                                bestEffort { HistoryRepository.get(appCtx).clear() }
+                                bestEffort {
                                     val safGrants = SafGrants(appCtx)
                                     val grantIds = safGrants.grants.first().keys.toList()
                                     for (volumeId in grantIds) {
-                                        runCatching { safGrants.forget(volumeId) }
+                                        bestEffort { safGrants.forget(volumeId) }
                                     }
                                     val forcedIds = safGrants.forcedSaf.first().toList()
                                     for (volumeId in forcedIds) {
-                                        runCatching { safGrants.setForcedSaf(volumeId, false) }
+                                        bestEffort { safGrants.setForcedSaf(volumeId, false) }
                                     }
                                 }
-                                runCatching { RootEngine.closeShell() }
-                                runCatching { ShizukuEngine.disconnect() }
-                                runCatching { NightzukuEngine.disconnect() }
-                                runCatching { deleteSingle(File(appCtx.cacheDir, "undo-delete")) }
-                                runCatching { deleteSingle(File(appCtx.cacheDir, "incoming")) }
-                                runCatching { deleteSingle(File(appCtx.cacheDir, "apk_icon_tmp")) }
-                                runCatching { File(appCtx.cacheDir, "karchiver-rust.log").delete() }
-                                runCatching { File(appCtx.cacheDir, "karchiver-rust.log.1").delete() }
-                                runCatching { deleteSingle(File(appCtx.cacheDir, "open")) }
-                                runCatching { deleteSingle(ShareStaging.root(appCtx.cacheDir)) }
-                                runCatching {
+                                bestEffort { RootEngine.closeShell() }
+                                bestEffort { ShizukuEngine.disconnect() }
+                                bestEffort { NightzukuEngine.disconnect() }
+                                bestEffort { deleteSingle(File(appCtx.cacheDir, "undo-delete")) }
+                                bestEffort { deleteSingle(File(appCtx.cacheDir, "incoming")) }
+                                bestEffort { deleteSingle(File(appCtx.cacheDir, "apk_icon_tmp")) }
+                                bestEffort { File(appCtx.cacheDir, "karchiver-rust.log").delete() }
+                                bestEffort { File(appCtx.cacheDir, "karchiver-rust.log.1").delete() }
+                                bestEffort { deleteSingle(File(appCtx.cacheDir, "open")) }
+                                bestEffort { deleteSingle(ShareStaging.root(appCtx.cacheDir)) }
+                                bestEffort {
                                     appCtx.cacheDir.listFiles()?.forEach { child ->
                                         val name = child.name
                                         if (name.startsWith("explorer-") ||
                                             name.startsWith("elevated-") ||
                                             name.startsWith("saf-")
                                         ) {
-                                            runCatching { deleteSingle(child) }
+                                            bestEffort { deleteSingle(child) }
                                         }
                                     }
                                 }
-                                runCatching { TaskManager.clearFinished() }
-                                runCatching {
+                                bestEffort { TaskManager.clearFinished() }
+                                bestEffort {
                                     val loader = SingletonImageLoader.get(appCtx)
                                     loader.memoryCache?.clear()
                                     loader.diskCache?.clear()
                                 }
                             }
-                            runCatching { onClearBrowserSession() }
-                            runCatching {
+                            bestEffort { onClearBrowserSession() }
+                            bestEffort {
                                 val activity = context.findActivity()
                                 if (activity != null) {
                                     LocaleStore.applyLanguage(activity, AppLanguage.SYSTEM)

@@ -83,6 +83,12 @@ class ExternalTextEditingInstrumentedTest {
     val compose = createEmptyComposeRule()
 
     private lateinit var context: Context
+
+    // These negative tests specifically need the app-owned Android/media tree.
+    // MediaStore insertion would test a different path and ownership policy.
+    @Suppress("DEPRECATION")
+    private fun managedMediaDirectory() =
+        requireNotNull(context.externalMediaDirs.firstOrNull()).apply { mkdirs() }
     private lateinit var testPackage: String
     private lateinit var workDir: File
     private val openedUris = mutableListOf<Uri>()
@@ -110,7 +116,7 @@ class ExternalTextEditingInstrumentedTest {
         finishTextActivities()
         openedUris.forEach { uri ->
             TextSessionStore.remove("uri:$uri")
-            runCatching { revokeFromApp(uri) }
+            revokeFromApp(uri)
         }
         extraCleanup.forEach { it.deleteRecursively() }
         if (::workDir.isInitialized) workDir.deleteRecursively()
@@ -332,7 +338,7 @@ class ExternalTextEditingInstrumentedTest {
     @Test
     fun backendKeepsPipesSnapshotsAndAppManagedFilesReadOnly() {
         val file = File(workDir, "shared.txt").apply { writeText("shared payload") }
-        val appMedia = requireNotNull(context.externalMediaDirs.firstOrNull()).apply { mkdirs() }
+        val appMedia = managedMediaDirectory()
         val managed = File(appMedia, "managed-${UUID.randomUUID()}.txt").apply { writeText("managed payload") }
         extraCleanup += managed
         val backend = trustedTestProviderBackend()
@@ -440,7 +446,7 @@ class ExternalTextEditingInstrumentedTest {
             assertReadOnly("image media type", uri, image)
         }
 
-        val appMedia = requireNotNull(context.externalMediaDirs.firstOrNull()).apply { mkdirs() }
+        val appMedia = managedMediaDirectory()
         val managed = File(appMedia, "managed-${UUID.randomUUID()}.txt").apply { writeText("app managed") }
         extraCleanup += managed
         assertReadOnly("Android/media item", indexedDocument(managed), managed)

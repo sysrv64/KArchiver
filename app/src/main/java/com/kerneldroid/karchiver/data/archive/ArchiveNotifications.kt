@@ -39,24 +39,22 @@ internal object ArchiveNotifications {
     }
 
     fun ensureChannels(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(ArchiveService.CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    ArchiveService.CHANNEL_ID,
-                    context.getString(R.string.archive_notif_channel_ops),
-                    NotificationManager.IMPORTANCE_LOW
-                )
-                manager.createNotificationChannel(channel)
-            }
-            if (manager.getNotificationChannel(ArchiveService.DONE_CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    ArchiveService.DONE_CHANNEL_ID,
-                    context.getString(R.string.archive_notif_channel_done),
-                    NotificationManager.IMPORTANCE_DEFAULT
-                )
-                manager.createNotificationChannel(channel)
-            }
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(ArchiveService.CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                ArchiveService.CHANNEL_ID,
+                context.getString(R.string.archive_notif_channel_ops),
+                NotificationManager.IMPORTANCE_LOW
+            )
+            manager.createNotificationChannel(channel)
+        }
+        if (manager.getNotificationChannel(ArchiveService.DONE_CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                ArchiveService.DONE_CHANNEL_ID,
+                context.getString(R.string.archive_notif_channel_done),
+                NotificationManager.IMPORTANCE_DEFAULT
+            )
+            manager.createNotificationChannel(channel)
         }
     }
 

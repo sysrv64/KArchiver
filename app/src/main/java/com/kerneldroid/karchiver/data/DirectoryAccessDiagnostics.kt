@@ -61,8 +61,8 @@ internal fun backendDisplayName(elevationMode: String): String? = when (elevatio
 }
 
 internal fun isExternalStoragePath(path: String): Boolean {
-    return path == "/sdcard" ||
-        path.startsWith("/sdcard/") ||
+    return path == StoragePathAliases.LEGACY_EXTERNAL ||
+        path.startsWith("${StoragePathAliases.LEGACY_EXTERNAL}/") ||
         path == "/storage/emulated" ||
         path.startsWith("/storage/emulated/") ||
         path.startsWith("/mnt/sdcard")

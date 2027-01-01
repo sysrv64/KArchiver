@@ -518,12 +518,12 @@ private fun runBatchExtraction(
             failed == 0 -> appContext.resources.getQuantityString(
                 R.plurals.browser_batch_extract_done, succeeded, succeeded
             )
-            succeeded == 0 -> appContext.getString(R.string.browser_batch_extract_failed_all, total)
-            passwordSkipped > 0 && passwordSkipped == failed -> appContext.getString(
-                R.string.browser_batch_extract_partial_pw, succeeded, total, passwordSkipped
+            succeeded == 0 -> appContext.resources.getQuantityString(R.plurals.browser_batch_extract_failed_all, total, total)
+            passwordSkipped > 0 && passwordSkipped == failed -> appContext.resources.getQuantityString(
+                R.plurals.browser_batch_extract_partial_pw, total, succeeded, total, passwordSkipped
             )
-            else -> appContext.getString(
-                R.string.browser_batch_extract_partial, succeeded, total, failed
+            else -> appContext.resources.getQuantityString(
+                R.plurals.browser_batch_extract_partial, total, succeeded, total, failed
             )
         }
         uiScope.launch {

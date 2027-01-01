@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.log
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.content.Context
 import android.os.Build
 import android.os.Environment
@@ -86,7 +87,7 @@ object LogReport {
             readerThread.join(1_000L)
             captured.trim()
         } finally {
-            runCatching { if (proc.isAlive) proc.destroyForcibly() }
+            bestEffort { if (proc.isAlive) proc.destroyForcibly() }
         }
     }.getOrDefault("(logcat unavailable)")
 

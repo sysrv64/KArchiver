@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.storage
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.content.Context
 import android.net.Uri
 import com.kerneldroid.karchiver.data.CopyItem
@@ -150,7 +151,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
                     if (!copied) return@withContext false
                 } finally {
                     if (effectiveSource != item.source) {
-                        runCatching { deleteSingle(effectiveSource) }
+                        bestEffort { deleteSingle(effectiveSource) }
                     }
                 }
             }
@@ -169,7 +170,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
             e.rethrowIfTransferAborted()
             false
         } finally {
-            stagingDir?.let { runCatching { deleteSingle(it) } }
+            stagingDir?.let { bestEffort { deleteSingle(it) } }
         }
     }
 

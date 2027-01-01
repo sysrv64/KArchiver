@@ -247,16 +247,17 @@ class TestLocalization(unittest.TestCase):
                     ("low_space_zip_done_deleted", ["%1$d", "%2$s"]),
                     ("low_space_zip_done_kept", ["%1$d", "%2$s"]),
                 ):
-                    value = strings[key][0].casefold()
+                    for value in data["plurals"][key][0].values():
+                        value = value.casefold()
+                        self.assertIn(size, value)
+                        self.assertEqual(extract_format_specifiers(value), specs)
+                for value in data["plurals"]["low_space_zip_pending_stats"][0].values():
+                    value = value.casefold()
                     self.assertIn(size, value)
-                    self.assertEqual(extract_format_specifiers(value), specs)
-                value = strings["low_space_zip_pending_stats"][0].casefold()
-                self.assertIn(size, value)
-                self.assertIn(pending, value)
-                # An interrupted cut can still be pending; never format its prospective bytes.
-                self.assertEqual(extract_format_specifiers(value), ["%1$d", "%2$d"])
-                for key in ("low_space_zip_free_now", "low_space_check_label_available"):
-                    self.assertIn(dest, strings[key][0].casefold())
+                    self.assertIn(pending, value)
+                    # Never display prospective bytes from an interrupted cut.
+                    self.assertEqual(extract_format_specifiers(value), ["%1$d", "%2$d"])
+                self.assertIn(dest, strings["low_space_zip_free_now"][0].casefold())
                 note = strings["low_space_check_estimate_note"][0].casefold()
                 for text in (reserved, other, dest):
                     self.assertIn(text, note)

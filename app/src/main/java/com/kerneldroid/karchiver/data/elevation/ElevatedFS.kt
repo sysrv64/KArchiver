@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.data.elevation
 
+import com.kerneldroid.karchiver.data.bestEffort
+import com.kerneldroid.karchiver.data.StoragePathAliases
 import android.os.ParcelFileDescriptor
 import com.kerneldroid.karchiver.BuildConfig
 import java.io.File
@@ -31,7 +33,7 @@ object ElevatedPolicy {
     }
 }
 
-private val EXTERNAL_STORAGE_PREFIXES = listOf("/storage/", "/sdcard/", "/mnt/sdcard/")
+private val EXTERNAL_STORAGE_PREFIXES = listOf("/storage/", "${StoragePathAliases.LEGACY_EXTERNAL}/", "${StoragePathAliases.MOUNTED_EXTERNAL}/")
 private val ANDROID_SYSTEM_ROOTS = setOf(
     "/data", "/system", "/system_ext", "/vendor", "/product", "/odm", "/oem",
     "/apex", "/proc", "/sys", "/dev", "/etc", "/sbin", "/root", "/cache",
@@ -53,7 +55,7 @@ internal fun isDeletablePath(path: String): Boolean =
 
 fun isAndroidDataOrObbPath(path: String): Boolean {
     val norm = normalizeElevatedPath(path)
-    val isExternal = norm == "/sdcard" || norm == "/mnt/sdcard" ||
+    val isExternal = norm == StoragePathAliases.LEGACY_EXTERNAL || norm == StoragePathAliases.MOUNTED_EXTERNAL ||
         EXTERNAL_STORAGE_PREFIXES.any { norm.startsWith(it) }
     if (!isExternal) return false
     val segments = norm.split('/').filter { it.isNotEmpty() }
@@ -71,7 +73,7 @@ fun isAndroidDataOrObbPath(path: String): Boolean {
 fun isAndroidSystemPath(path: String): Boolean {
     val norm = normalizeElevatedPath(path)
     if (norm == "/") return true
-    if (norm == "/sdcard" || norm == "/mnt/sdcard" ||
+    if (norm == StoragePathAliases.LEGACY_EXTERNAL || norm == StoragePathAliases.MOUNTED_EXTERNAL ||
         EXTERNAL_STORAGE_PREFIXES.any { norm.startsWith(it) }
     ) {
         return false
@@ -269,7 +271,7 @@ private suspend fun ElevatedFS.copyRemoteFileToLocal(
         false
     } finally {
         if (!moved) {
-            runCatching {
+            bestEffort {
                 if (Files.exists(part.toPath(), LinkOption.NOFOLLOW_LINKS)) part.delete()
             }
         }

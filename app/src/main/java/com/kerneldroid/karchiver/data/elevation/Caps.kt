@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.elevation
 
+import com.kerneldroid.karchiver.data.StoragePathAliases
 import java.io.File
 
 enum class Cap { READ_PROTECTED, WRITE_PROTECTED }
@@ -10,11 +11,11 @@ fun capsFor(mode: String): Set<Cap> = when (mode) {
     else -> emptySet()
 }
 
-private val SHIZUKU_BLOCKED_PREFIXES = listOf("/data/data/", "/data/user/")
+private val SHIZUKU_BLOCKED_PREFIXES = listOf("${StoragePathAliases.APP_DATA}/", "${StoragePathAliases.USER_DATA}/")
 
 fun isShizukuBlocked(path: String): Boolean {
     val absolute = File(path).absolutePath
-    if (absolute == "/data/data" || absolute == "/data/user") return true
+    if (absolute == StoragePathAliases.APP_DATA || absolute == StoragePathAliases.USER_DATA) return true
     return SHIZUKU_BLOCKED_PREFIXES.any { absolute.startsWith(it) }
 }
 

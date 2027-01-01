@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.elevation
 
+import com.kerneldroid.karchiver.data.availableStorageBytes
 import android.content.Context
 import android.os.SystemClock
 import com.kerneldroid.karchiver.data.deleteSingle
@@ -268,7 +269,7 @@ object RootEngine : ElevatedFS {
                 !parent.isDirectory || !parent.canWrite()
             ) return false
 
-            val budget = minOf(maxBytes, (parent.usableSpace - 16L * 1024L * 1024L).coerceAtLeast(0L))
+            val budget = minOf(maxBytes, (availableStorageBytes(parent) - 16L * 1024L * 1024L).coerceAtLeast(0L))
             val target = File(parent, dst.name)
             if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
 

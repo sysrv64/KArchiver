@@ -62,7 +62,7 @@ class FileWorkflowInstrumentedTest {
         assertEquals(3L, repo.loadProperties(first).sizeBytes)
         val matches = DeepSearch(repo).run(source, parseSearchQuery("content:needle"), SearchOptions(searchInContent = true), null) {}
         assertEquals(listOf(second.absolutePath), matches.items.map { it.file.absolutePath })
-        repo.twoPhaseBatchRename(listOf(first to second, second to first)).getOrThrow()
+        assertEquals(2, repo.twoPhaseBatchRename(listOf(first to second, second to first)).getOrThrow().size)
         assertEquals("abc", second.readText())
         assertEquals("unique needle", first.readText())
         val renamed = repo.renameFile(first, "renamed.txt").getOrThrow()

@@ -108,6 +108,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -256,6 +257,7 @@ fun BrowserScreen(
     val searchHistory by vm.searchHistory.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
+    val resources = LocalResources.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -269,7 +271,7 @@ fun BrowserScreen(
         if (uri != null && target != null) {
             scope.launch {
                 vm.onTreeGranted(uri, target.id)
-                snackbar.showSnackbar(context.getString(R.string.browser_access_granted, target.label))
+                snackbar.showSnackbar(resources.getString(R.string.browser_access_granted, target.label))
             }
         }
     }
@@ -277,8 +279,8 @@ fun BrowserScreen(
     LaunchedEffect(grantRequest) {
         val requested = grantRequest ?: return@LaunchedEffect
         val res = snackbar.showSnackbar(
-            context.getString(R.string.browser_direct_access_failed, requested.label),
-            actionLabel = context.getString(R.string.browser_grant_access)
+            resources.getString(R.string.browser_direct_access_failed, requested.label),
+            actionLabel = resources.getString(R.string.browser_grant_access)
         )
         if (res == SnackbarResult.ActionPerformed) {
             grantTarget = requested
@@ -353,7 +355,7 @@ fun BrowserScreen(
         if (sfxProbeRequest != requested || vm.state.value.selected != setOf(requested.absolutePath)) return@LaunchedEffect
         sfxProbeRequest = null
         if (proof == null) {
-            scope.launch { snackbar.showSnackbar(context.getString(R.string.low_space_zip_sfx_not_supported)) }
+            scope.launch { snackbar.showSnackbar(resources.getString(R.string.low_space_zip_sfx_not_supported)) }
         } else {
             vm.clearSelection()
             showExtract(proof.archive, sfx = proof)
@@ -662,7 +664,7 @@ fun BrowserScreen(
                 !searchActive && event.isCtrlPressed && event.key == Key.V && vm.clipboard != null -> {
                     vm.paste { r ->
                         if (r.isFailure) {
-                            scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_paste_failed)) }
+                            scope.launch { snackbar.showSnackbar(resources.getString(R.string.browser_paste_failed)) }
                         }
                     }
                     true
@@ -670,7 +672,7 @@ fun BrowserScreen(
                 !searchActive && event.isCtrlPressed && event.isShiftPressed && event.key == Key.Z && state.canRedo -> {
                     vm.redo { r ->
                         if (r.isFailure) {
-                            scope.launch { snackbar.showSnackbar(context.getString(vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_redone, R.string.browser_redo_failed))) }
+                            scope.launch { snackbar.showSnackbar(resources.getString(vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_redone, R.string.browser_redo_failed))) }
                         }
                     }
                     true
@@ -678,7 +680,7 @@ fun BrowserScreen(
                 !searchActive && event.isCtrlPressed && !event.isShiftPressed && event.key == Key.Z && state.canUndo -> {
                     vm.undo { r ->
                         if (r.isFailure) {
-                            scope.launch { snackbar.showSnackbar(context.getString(vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_undone, R.string.browser_undo_failed))) }
+                            scope.launch { snackbar.showSnackbar(resources.getString(vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_undone, R.string.browser_undo_failed))) }
                         }
                     }
                     true
@@ -820,10 +822,10 @@ fun BrowserScreen(
                                             vm.undo { r ->
                                                 scope.launch {
                                                     val res = snackbar.showSnackbar(
-                                                        message = context.getString(
+                                                        message = resources.getString(
                                                             vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_undone, R.string.browser_undo_failed)
                                                         ),
-                                                        actionLabel = if (r.isSuccess) context.getString(R.string.action_redo) else null,
+                                                        actionLabel = if (r.isSuccess) resources.getString(R.string.action_redo) else null,
                                                         duration = SnackbarDuration.Short
                                                     )
                                                     if (res == SnackbarResult.ActionPerformed) vm.redo()
@@ -835,7 +837,7 @@ fun BrowserScreen(
                                             vm.redo { r ->
                                                 scope.launch {
                                                     snackbar.showSnackbar(
-                                                        context.getString(
+                                                        resources.getString(
                                                             vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_redone, R.string.browser_redo_failed)
                                                         )
                                                     )
@@ -872,7 +874,7 @@ fun BrowserScreen(
                                             scope.launch {
                                                 val added = vm.toggleFavorite(currentPath)
                                                 snackbar.showSnackbar(
-                                                    context.getString(
+                                                    resources.getString(
                                                         if (added) R.string.browser_added_favorites else R.string.browser_removed_favorites
                                                     )
                                                 )
@@ -952,7 +954,7 @@ fun BrowserScreen(
                                 horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val chipMod = compactChipModifier(compact)
+                                val chipMod = Modifier.compactChipModifier(compact)
                                 val chipStyle = compactChipTextStyle(compact)
                                 FilterChip(
                                     modifier = chipMod,
@@ -1031,7 +1033,7 @@ fun BrowserScreen(
                                 horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                            val chipMod = compactChipModifier(compact)
+                            val chipMod = Modifier.compactChipModifier(compact)
                             val chipStyle = compactChipTextStyle(compact)
                             searchHistory.forEach { recentQuery ->
                                 SuggestionChip(
@@ -1090,7 +1092,7 @@ fun BrowserScreen(
                                     browserChipsHeader(pair.active, state) { activeRowsStillCurrent() }
                                 }
                             }
-                            if (hasAccessBanner && accessBannerIssue != null) {
+                            if (hasAccessBanner) {
                                 AccessIssueBanner(
                                     issue = accessBannerIssue,
                                     modifier = Modifier
@@ -1136,7 +1138,7 @@ fun BrowserScreen(
                 if (reveal?.pending != true || state.isLoading || searchActive) return@LaunchedEffect
                 if (revealIndex < 0) {
                     vm.completeFileReveal(reveal.revision, found = false)
-                    snackbar.showSnackbar(context.getString(R.string.library_file_location_unavailable))
+                    snackbar.showSnackbar(resources.getString(R.string.library_file_location_unavailable))
                     return@LaunchedEffect
                 }
                 when {
@@ -1339,7 +1341,7 @@ fun BrowserScreen(
                     activeContent()
                 } else {
                     val pane = pair.inactive
-                    if (pane != null) {
+                    run {
                         // This adjacent page is only a read-only presentation
                         // during a swipe. No hidden dialog, task, selection,
                         // navigation or file action is ever composed here.
@@ -1467,21 +1469,21 @@ fun BrowserScreen(
                         vm.clearSelection()
                         scope.launch {
                             vm.addFavorites(selectedPaths)
-                            snackbar.showSnackbar(context.getString(R.string.browser_added_favorites))
+                            snackbar.showSnackbar(resources.getString(R.string.browser_added_favorites))
                         }
                     },
                     onRemoveFavorites = {
                         vm.clearSelection()
                         scope.launch {
                             vm.removeFavorites(selectedPaths)
-                            snackbar.showSnackbar(context.getString(R.string.browser_removed_favorites))
+                            snackbar.showSnackbar(resources.getString(R.string.browser_removed_favorites))
                         }
                     },
                     onInvertFavorites = {
                         vm.clearSelection()
                         scope.launch {
                             vm.invertFavorites(selectedPaths)
-                            snackbar.showSnackbar(context.getString(R.string.browser_favorites_updated))
+                            snackbar.showSnackbar(resources.getString(R.string.browser_favorites_updated))
                         }
                     },
                     onRename = if (single != null) { { renameFile = single } } else null,
@@ -1491,7 +1493,7 @@ fun BrowserScreen(
                         {
                             scope.launch {
                                 shareFiles(context, files, vm::stageFileForExternal).onFailure {
-                                    snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
+                                    snackbar.showSnackbar(resources.getString(R.string.browser_cannot_share))
                                 }
                             }
                         }
@@ -1506,7 +1508,7 @@ fun BrowserScreen(
                                 }
                                 val target = resolved.getOrNull()
                                 if (target == null) {
-                                    snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
+                                    snackbar.showSnackbar(resources.getString(R.string.browser_cannot_open_with))
                                 } else {
                                     val mime = if (target.isDirectory) "*/*"
                                     else FormatRegistry.forExtension(target.extension).mime
@@ -1525,7 +1527,7 @@ fun BrowserScreen(
                         copyPaths(context, files, quoteCopyPath)
                         scope.launch {
                             snackbar.showSnackbar(
-                                context.getString(
+                                resources.getString(
                                     if (files.size == 1) R.string.browser_path_copied else R.string.browser_paths_copied
                                 )
                             )
@@ -1545,8 +1547,8 @@ fun BrowserScreen(
                 vm.paste { r ->
                     scope.launch {
                         val res = snackbar.showSnackbar(
-                            message = context.getString(if (r.isSuccess) R.string.browser_pasted else R.string.browser_paste_failed),
-                            actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
+                            message = resources.getString(if (r.isSuccess) R.string.browser_pasted else R.string.browser_paste_failed),
+                            actionLabel = if (r.isSuccess) resources.getString(R.string.action_undo) else null,
                             duration = SnackbarDuration.Short
                         )
                         if (res == SnackbarResult.ActionPerformed) vm.undo()

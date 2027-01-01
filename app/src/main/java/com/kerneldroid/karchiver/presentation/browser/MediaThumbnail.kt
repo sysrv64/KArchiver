@@ -72,21 +72,21 @@ internal fun thematicFolderSymbol(folderName: String): FolderGlyph? =
 @Composable
 internal fun FolderIcon(
     name: String,
-    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    iconModifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
     val glyph = thematicFolderSymbol(name)
-    if (glyph == null) Icon(AppSymbols.Folder, null, iconModifier, tint = tint)
-    else CategoryFolder(glyph, tint, iconModifier)
+    if (glyph == null) Icon(AppSymbols.Folder, null, modifier, tint = tint)
+    else CategoryFolder(glyph, tint, modifier)
 }
 
 @Composable
-private fun CategoryFolder(glyph: FolderGlyph, tint: Color, iconModifier: Modifier = Modifier) {
+private fun CategoryFolder(glyph: FolderGlyph, tint: Color, modifier: Modifier = Modifier) {
     val ink = if (tint == MaterialTheme.colorScheme.onPrimary) MaterialTheme.colorScheme.primary
         else MaterialTheme.colorScheme.surfaceContainerHighest
     // Match the default 24.dp Material icon size so thematic folders align with plain folders
     // while still honoring larger explicit sizes (e.g. 26.dp in grid view).
-    Box(iconModifier.size(24.dp), contentAlignment = Alignment.Center) {
+    Box(modifier.size(24.dp), contentAlignment = Alignment.Center) {
         Icon(AppSymbols.Folder, null, Modifier.fillMaxSize(), tint = tint)
         val badge = Modifier.offset(y = 1.dp).size(11.dp)
         val symbol = when (glyph) {
@@ -199,7 +199,7 @@ internal val FileItem.canShowThumbnail: Boolean
 internal fun FileLeadingContent(
     item: FileItem,
     tint: Color,
-    iconModifier: Modifier,
+    modifier: Modifier,
     enableThumbnails: Boolean
 ) {
     val apkSvgEnabled = LocalApkSvgPreviews.current
@@ -217,7 +217,7 @@ internal fun FileLeadingContent(
                     }
                     val bitmap = appBitmap
                     if (bitmap == null) {
-                        FolderIcon(item.name, tint, iconModifier)
+                        FolderIcon(item.name, modifier, tint)
                     } else {
                         Image(
                             bitmap = bitmap.asImageBitmap(),
@@ -233,10 +233,10 @@ internal fun FileLeadingContent(
                 return
             }
         }
-        FolderIcon(item.name, tint, iconModifier)
+        FolderIcon(item.name, modifier, tint)
         return
     }
-    val fallback: @Composable () -> Unit = { Icon(item.format.icon, null, iconModifier, tint = tint) }
+    val fallback: @Composable () -> Unit = { Icon(item.format.icon, null, modifier, tint = tint) }
     if (!enableThumbnails) return fallback()
     val context = LocalContext.current
     val path = item.file.absolutePath

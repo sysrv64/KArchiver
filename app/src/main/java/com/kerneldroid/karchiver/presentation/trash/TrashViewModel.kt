@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.trash
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -83,7 +84,7 @@ class TrashViewModel(application: Application) : AndroidViewModel(application) {
 
     fun syncFromDisk(elevationMode: String) {
         viewModelScope.launch {
-            runCatching { repo.reconcileFromDisk(elevationEngineFor(elevationMode)) }
+            bestEffort { repo.reconcileFromDisk(elevationEngineFor(elevationMode)) }
         }
     }
 

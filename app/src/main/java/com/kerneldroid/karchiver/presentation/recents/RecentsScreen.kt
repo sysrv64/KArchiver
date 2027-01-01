@@ -80,6 +80,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -127,6 +128,7 @@ fun RecentsScreen(
     barLifted: Boolean = false,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -197,7 +199,7 @@ fun RecentsScreen(
     fun reveal(item: FileItem) {
         scope.launch {
             if (!onOpenInFolder(item.file)) {
-                snackbar.showSnackbar(context.getString(R.string.library_file_location_unavailable))
+                snackbar.showSnackbar(resources.getString(R.string.library_file_location_unavailable))
             }
         }
     }
@@ -264,7 +266,7 @@ fun RecentsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val chipMod = compactChipModifier(compact)
+                                val chipMod = Modifier.compactChipModifier(compact)
                                 val chipStyle = compactChipTextStyle(compact)
                                 FilterChip(
                                     modifier = chipMod,

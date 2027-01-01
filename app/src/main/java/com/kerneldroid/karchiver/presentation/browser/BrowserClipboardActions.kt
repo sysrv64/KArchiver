@@ -136,53 +136,51 @@ internal fun BrowserViewModel.performPaste(
             elevationMode = elevation
         )
     }
-    startRes.fold(
-        onSuccess = { taskId ->
-            clipboardPasteVersion = version
-            progressTaskId.value = taskId
-            viewModelScope.launch {
-                val task = TaskManager.await(taskId)
-                val r = when (task.status) {
-                    TaskStatus.DONE -> Result.success(Unit)
-                    TaskStatus.CANCELLED -> Result.failure(Exception("Cancelled"))
-                    else -> Result.failure(Exception(task.message ?: "Operation failed"))
-                }
-                if (r.isSuccess) {
-                    if (plan.isNotEmpty()) {
-                        val existingLower = existingNames.mapTo(HashSet(existingNames.size)) { it.lowercase(Locale.ROOT) }
-                        val pairs = withContext(Dispatchers.IO) {
-                            plan.mapNotNull { item ->
-                                val dst = File(destDir, item.destName)
-                                val sameFile = runCatching { item.source.canonicalPath == dst.canonicalPath }
-                                    .getOrElse { item.source.absolutePath == dst.absolutePath }
-                                if (sameFile) return@mapNotNull null
-                                if (existingLower.contains(item.destName.lowercase(Locale.ROOT))) return@mapNotNull null
-                                item.source to dst
-                            }
-                        }
-                        if (pairs.isNotEmpty()) {
-                            recordOp(if (move) ReversibleFileOp.Move(pairs) else ReversibleFileOp.Copy(pairs))
+    val taskId = startRes.getOrNull()
+    if (taskId != null) {
+        clipboardPasteVersion = version
+        progressTaskId.value = taskId
+        viewModelScope.launch {
+            val task = TaskManager.await(taskId)
+            val r = when (task.status) {
+                TaskStatus.DONE -> Result.success(Unit)
+                TaskStatus.CANCELLED -> Result.failure(Exception("Cancelled"))
+                else -> Result.failure(Exception(task.message ?: "Operation failed"))
+            }
+            if (r.isSuccess) {
+                if (plan.isNotEmpty()) {
+                    val existingLower = existingNames.mapTo(HashSet(existingNames.size)) { it.lowercase(Locale.ROOT) }
+                    val pairs = withContext(Dispatchers.IO) {
+                        plan.mapNotNull { item ->
+                            val dst = File(destDir, item.destName)
+                            val sameFile = runCatching { item.source.canonicalPath == dst.canonicalPath }
+                                .getOrElse { item.source.absolutePath == dst.absolutePath }
+                            if (sameFile) return@mapNotNull null
+                            if (existingLower.contains(item.destName.lowercase(Locale.ROOT))) return@mapNotNull null
+                            item.source to dst
                         }
                     }
-                    if (clipboardVersion == version) updateClipboard(null)
-                } else {
-                    maybeRequestGrant(r, destDir)
+                    if (pairs.isNotEmpty()) {
+                        recordOp(if (move) ReversibleFileOp.Move(pairs) else ReversibleFileOp.Copy(pairs))
+                    }
                 }
-                if (clipboardPasteVersion == version) clipboardPasteVersion = null
-                invalidateFolderSize(recompute = false)
-                refresh()
-                if (progressTaskId.value == taskId) progressTaskId.value = null
-                onDone(r)
+                if (clipboardVersion == version) updateClipboard(null)
+            } else {
+                maybeRequestGrant(r, destDir)
             }
-        },
-        onFailure = { err ->
-            val r = Result.failure<Unit>(err)
-            maybeRequestGrant(r, destDir)
+            if (clipboardPasteVersion == version) clipboardPasteVersion = null
             invalidateFolderSize(recompute = false)
             refresh()
+            if (progressTaskId.value == taskId) progressTaskId.value = null
             onDone(r)
         }
-    )
+    } else {
+        val r = Result.failure<Unit>(startRes.exceptionOrNull() ?: Exception("Operation failed"))
+        maybeRequestGrant(r, destDir)
+        invalidateFolderSize(recompute = false)
+        refresh()
+        onDone(r)
+    }
 }
 
 internal fun BrowserViewModel.resolveConflictImpl(policy: ConflictPolicy) {
@@ -603,15 +601,13 @@ internal fun BrowserViewModel.undoImpl(onDone: (Result<Unit>) -> Unit) {
                             val updatedEntries = ArrayList<TrashEntry>(op.entries.size)
                             for (entry in op.entries.asReversed()) {
                                 val res = trash.restore(entry, elevated)
-                                res.fold(
-                                    onSuccess = { restoredFile ->
-                                        updatedEntries.add(entry.copy(originalPath = restoredFile.absolutePath))
-                                    },
-                                    onFailure = { err ->
-                                        updatedEntries.add(entry)
-                                        failed = err
-                                    }
-                                )
+                                val restoredFile = res.getOrNull()
+                                if (restoredFile != null) {
+                                    updatedEntries.add(entry.copy(originalPath = restoredFile.absolutePath))
+                                } else {
+                                    updatedEntries.add(entry)
+                                    failed = res.exceptionOrNull()
+                                }
                             }
                             if (failed == null) {
                                 redoOp = ReversibleFileOp.TrashDelete(updatedEntries.asReversed())

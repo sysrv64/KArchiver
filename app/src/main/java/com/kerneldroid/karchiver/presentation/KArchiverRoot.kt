@@ -1,6 +1,7 @@
 @file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
 
 package com.kerneldroid.karchiver.presentation
+import com.kerneldroid.karchiver.data.bestEffort
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -536,9 +537,9 @@ internal fun AppShell(
 
     LaunchedEffect(settings?.elevationMode) {
         val mode = settings?.elevationMode ?: return@LaunchedEffect
-        if (mode != "root") runCatching { RootEngine.closeShell() }
-        if (mode != "shizuku") runCatching { ShizukuEngine.disconnect() }
-        if (mode != "nightzuku") runCatching { NightzukuEngine.disconnect() }
+        if (mode != "root") bestEffort { RootEngine.closeShell() }
+        if (mode != "shizuku") bestEffort { ShizukuEngine.disconnect() }
+        if (mode != "nightzuku") bestEffort { NightzukuEngine.disconnect() }
     }
 
     LaunchedEffect(
@@ -624,7 +625,7 @@ internal fun AppShell(
                 var guideCaptionHeightPx by remember { mutableIntStateOf(0) }
                 var demoFavoritesCollapsed by remember { mutableStateOf(false) }
                 var demoFavoriteDragIndex by remember { mutableIntStateOf(-1) }
-                var demoFavoriteDragOffset by remember { mutableStateOf(0f) }
+                var demoFavoriteDragOffset by remember { mutableFloatStateOf(0f) }
                 var favoriteToggleRect by remember { mutableStateOf<Rect?>(null) }
                 val favoriteRowRects = remember { mutableStateMapOf<Int, Rect>() }
                 val displayedFavorites = if (demoFavorites) listOf("Download", "Documents") else drawerFavorites.toList()
@@ -1508,9 +1509,9 @@ private fun DrawerTabRow(
     menuExpanded: Boolean,
     onMenuDismiss: () -> Unit,
     onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
     onTouchBounds: ((LayoutCoordinates) -> Unit)? = null,
-    onLabelBounds: ((LayoutCoordinates) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onLabelBounds: ((LayoutCoordinates) -> Unit)? = null
 ) {
     Box(modifier.fillMaxWidth()) {
         val tabTitle = stringResource(tab.titleRes)

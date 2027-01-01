@@ -6,6 +6,7 @@
 
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.data.bestEffort
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import com.kerneldroid.karchiver.presentation.components.Icon
@@ -276,10 +277,10 @@ fun ArchiveExplorerRoute(
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
-            runCatching {
+            bestEffort {
                 context.cacheDir.listFiles { file ->
                     file.isDirectory && file.name.startsWith("explorer-") && file.lastModified() < cutoff
-                }?.forEach { runCatching { deleteSingle(it) } }
+                }?.forEach { bestEffort { deleteSingle(it) } }
             }
         }
     }
@@ -315,7 +316,7 @@ fun ArchiveExplorerRoute(
                     TaskManager.tasks.value.firstOrNull { it.id == activeCompressId }?.isActive == true
                 ) {
                     (appCleanupScope ?: scope).launch(Dispatchers.IO) {
-                        runCatching { TaskManager.await(activeCompressId) }
+                        bestEffort { TaskManager.await(activeCompressId) }
                         runCatching { deleteSingle(activeCompressDir) }.onFailure { e ->
                             com.kerneldroid.karchiver.data.log.KLog.w("ArchiveExplorer", "Failed to delete staged dir ${activeCompressDir.absolutePath}", e)
                         }
@@ -375,7 +376,7 @@ fun ArchiveExplorerRoute(
             clipboard.setPrimaryClip(ClipData.newPlainText("paths", selection.clipboardText(quoteCopyPath)))
         }.isSuccess
         val message = if (copied) R.string.browser_paths_copied else R.string.archive_copy_failed
-        scope.launch { snackbar.showSnackbar(context.getString(message)) }
+        scope.launch { snackbar.showSnackbar(resources.getString(message)) }
     }
 
     suspend fun stageSelectionToCache(tag: String, paths: List<String>): File? {
@@ -407,11 +408,11 @@ fun ArchiveExplorerRoute(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            addError = context.getString(R.string.archive_extract_entries_failed)
+            addError = resources.getString(R.string.archive_extract_entries_failed)
             return null
         } finally {
             if (!keep) withContext(NonCancellable + Dispatchers.IO) {
-                request?.let { runCatching { deleteSingle(it) } }
+                request?.let { bestEffort { deleteSingle(it) } }
             }
         }
     }
@@ -420,7 +421,7 @@ fun ArchiveExplorerRoute(
         val ext = file.extension.lowercase()
         if (FormatRegistry.isArchiveFile(file.name)) {
             scope.launch {
-                snackbar.showSnackbar(context.getString(R.string.archive_nested_extract_to_open))
+                snackbar.showSnackbar(resources.getString(R.string.archive_nested_extract_to_open))
             }
             return false
         }
@@ -494,7 +495,7 @@ fun ArchiveExplorerRoute(
             } catch (e: Exception) {
                 com.kerneldroid.karchiver.data.log.KLog.w("ArchiveExplorer", "Failed to launch external app chooser for ${file.name}", e)
                 scope.launch {
-                    snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
+                    snackbar.showSnackbar(resources.getString(R.string.browser_cannot_open_with))
                 }
                 return false
             }
@@ -508,7 +509,7 @@ fun ArchiveExplorerRoute(
         val entryName = normalizedPath.substringAfterLast('/')
         if (FormatRegistry.isArchiveFile(entryName)) {
             scope.launch {
-                snackbar.showSnackbar(context.getString(R.string.archive_nested_extract_to_open))
+                snackbar.showSnackbar(resources.getString(R.string.archive_nested_extract_to_open))
             }
             return
         }
@@ -543,7 +544,7 @@ fun ArchiveExplorerRoute(
                     FormatRegistry.isUnrecognizedFile(staged.name) && FormatRegistry.isPlainTextFileCandidate(staged)
                 }
                 if (treatAsPlainText && useDefaultTextEditor) {
-                    withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
+                    withContext(Dispatchers.IO) { bestEffort { deleteSingle(dir) } }
                     launchArchiveEntryInTextEditor()
                 } else {
                     if (!openStagedFile(staged, normalizedPath, treatAsPlainText = treatAsPlainText)) {
@@ -551,7 +552,7 @@ fun ArchiveExplorerRoute(
                     }
                 }
             } else {
-                withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
+                withContext(Dispatchers.IO) { bestEffort { deleteSingle(dir) } }
             }
         }
     }
@@ -567,12 +568,12 @@ fun ArchiveExplorerRoute(
                 }
             }
             if (files.size != paths.size || files.isEmpty()) {
-                addError = context.getString(R.string.archive_cannot_share)
-                withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
+                addError = resources.getString(R.string.archive_cannot_share)
+                withContext(Dispatchers.IO) { bestEffort { deleteSingle(dir) } }
                 return@launch
             }
             shareFiles(context, files).onFailure {
-                addError = context.getString(R.string.archive_cannot_share)
+                addError = resources.getString(R.string.archive_cannot_share)
                 deleteStaged(dir)
             }
         }
@@ -617,7 +618,7 @@ fun ArchiveExplorerRoute(
             val target = File(dir, entryPath)
             val mime = FormatRegistry.forExtension(target.extension).mime
             if (!target.isFile || launchOpenWith(context, target, mime, app).isFailure) {
-                addError = context.getString(R.string.archive_cannot_open_with)
+                addError = resources.getString(R.string.archive_cannot_open_with)
                 deleteStaged(dir)
             }
         }
@@ -646,7 +647,7 @@ fun ArchiveExplorerRoute(
                 File(baseDir, name).takeIf { name !in taken && it.mkdir() }
             }
             if (dest == null) {
-                addError = context.getString(R.string.archive_extract_entries_failed)
+                addError = resources.getString(R.string.archive_extract_entries_failed)
                 return@launch
             }
             val ok = if (paths.isEmpty()) vm.extractAll(dest) else vm.extractPaths(paths, dest)
@@ -654,7 +655,7 @@ fun ArchiveExplorerRoute(
                 withContext(Dispatchers.IO) { MediaScanHelper.scanTree(context, dest) }
                 if (thenDelete && !inCache && paths.isNotEmpty()) {
                     if (withContext(Dispatchers.IO) { stagedSelectionIsComplete(dest, paths, expected) }) vm.deletePaths(paths)
-                    else addError = context.getString(R.string.archive_extract_entries_failed)
+                    else addError = resources.getString(R.string.archive_extract_entries_failed)
                 }
             } else {
                 withContext(NonCancellable + Dispatchers.IO) { if (dest.listFiles()?.isEmpty() == true) dest.delete() }
@@ -716,7 +717,7 @@ fun ArchiveExplorerRoute(
                 } catch (_: IOException) {
                     failures = uris.size
                 } finally {
-                    if (!transferred) withContext(NonCancellable + Dispatchers.IO) { runCatching { deleteSingle(stageDir) } }
+                    if (!transferred) withContext(NonCancellable + Dispatchers.IO) { bestEffort { deleteSingle(stageDir) } }
                 }
                 addError = if (failures > 0) resources.getQuantityString(R.plurals.archive_add_failed_count, failures, failures) else null
             }
@@ -737,7 +738,7 @@ fun ArchiveExplorerRoute(
         pendingTreeCut = false
         scope.launch {
             val expected = if (cut) vm.transferEntries(paths) else emptyList()
-            runCatching {
+            bestEffort {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -746,7 +747,7 @@ fun ArchiveExplorerRoute(
             val rawDir = treeUriToPrimaryPath(uri)
             if (!cut && rawDir != null && withContext(Dispatchers.IO) { (rawDir.isDirectory || rawDir.mkdirs()) && rawDir.canWrite() }) {
                 if (paths.isEmpty()) {
-                    addError = context.getString(R.string.archive_selection_changed)
+                    addError = resources.getString(R.string.archive_selection_changed)
                 } else {
                     val ok = vm.extractPaths(paths, rawDir)
                     if (ok) {
@@ -755,7 +756,7 @@ fun ArchiveExplorerRoute(
                 }
             } else {
                 if (paths.isEmpty()) {
-                    addError = context.getString(R.string.archive_selection_changed)
+                    addError = resources.getString(R.string.archive_selection_changed)
                     return@launch
                 }
                 val staging = stageSelectionToCache("tree", paths) ?: return@launch
@@ -763,7 +764,7 @@ fun ArchiveExplorerRoute(
                     var failures = 0
                     val kids = withContext(Dispatchers.IO) { staging.listFiles() }
                     if (kids.isNullOrEmpty()) {
-                        addError = context.getString(R.string.archive_selection_changed)
+                        addError = resources.getString(R.string.archive_selection_changed)
                         return@launch
                     }
                     val complete = cut && withContext(Dispatchers.IO) {
@@ -784,10 +785,10 @@ fun ArchiveExplorerRoute(
                         addError = resources.getQuantityString(R.plurals.archive_copy_to_folder_failed_count, failures, failures)
                     } else if (cut && !isTempCacheCopy) {
                         if (complete) vm.deletePaths(paths)
-                        else addError = context.getString(R.string.archive_extract_entries_failed)
+                        else addError = resources.getString(R.string.archive_extract_entries_failed)
                     }
                 } finally {
-                    withContext(NonCancellable + Dispatchers.IO) { runCatching { deleteSingle(staging) } }
+                    withContext(NonCancellable + Dispatchers.IO) { bestEffort { deleteSingle(staging) } }
                 }
             }
         }
@@ -1364,7 +1365,7 @@ fun ArchiveExplorerRoute(
                                     if (parentDir == null || safeName in existingNames) null else File(parentDir, safeName)
                                 }
                                 if (dest == null) {
-                                    addError = context.getString(R.string.archive_nothing_to_compress)
+                                    addError = resources.getString(R.string.archive_nothing_to_compress)
                                     return@launch
                                 }
                                 val prevDir = compressStage
@@ -1372,7 +1373,7 @@ fun ArchiveExplorerRoute(
                                 if (prevDir != null) {
                                     if (prevId != null && TaskManager.tasks.value.firstOrNull { it.id == prevId }?.isActive == true) {
                                         (appCleanupScope ?: scope).launch(Dispatchers.IO) {
-                                            runCatching { TaskManager.await(prevId) }
+                                            bestEffort { TaskManager.await(prevId) }
                                             runCatching { deleteSingle(prevDir) }.onFailure { e ->
                                                 com.kerneldroid.karchiver.data.log.KLog.w("ArchiveExplorer", "Failed to delete staged dir ${prevDir.absolutePath}", e)
                                             }
@@ -1400,13 +1401,13 @@ fun ArchiveExplorerRoute(
                                     compressRunning = true
                                     handedOff = true
                                 }.onFailure { err ->
-                                    addError = err.message ?: context.getString(R.string.archive_nothing_to_compress)
+                                    addError = err.message ?: resources.getString(R.string.archive_nothing_to_compress)
                                 }
                             } else {
-                                addError = context.getString(R.string.archive_nothing_to_compress)
+                                addError = resources.getString(R.string.archive_nothing_to_compress)
                             }
                         } finally {
-                            if (!handedOff) withContext(NonCancellable + Dispatchers.IO) { runCatching { deleteSingle(staging) } }
+                            if (!handedOff) withContext(NonCancellable + Dispatchers.IO) { bestEffort { deleteSingle(staging) } }
                         }
                         if (handedOff) vm.clearSelection()
                     }
@@ -1473,7 +1474,9 @@ fun ArchiveExplorerRoute(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(archive.name, maxLines = 2)
-                    Text(stringResource(R.string.browser_pull_counts, selection.folders, selection.files))
+                    Text(stringResource(R.string.browser_pull_counts,
+                        pluralStringResource(R.plurals.browser_pull_folders, selection.folders, selection.folders),
+                        pluralStringResource(R.plurals.browser_pull_files, selection.files, selection.files)))
                     Text(formatBytes(selection.bytes))
                 }
             },

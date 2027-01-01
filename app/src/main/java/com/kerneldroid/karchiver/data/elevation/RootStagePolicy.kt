@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.data.elevation
 
+import com.kerneldroid.karchiver.data.StoragePathAliases
+
 internal fun isRootStagePath(path: String): Boolean =
     path.startsWith('/') && path.any { it != '/' } &&
         path.split('/').none { it == "." || it == ".." } && '\u0000' !in path
@@ -9,8 +11,8 @@ internal fun isPrivateRootStageDirectory(path: String, packageName: String, appU
     if (appUid < 10_000 || !isRootStagePath(path)) return false
     val userId = appUid / 100_000
     val roots = buildList {
-        add("/data/user/$userId/$packageName/cache")
-        if (userId == 0) add("/data/data/$packageName/cache")
+        add("${StoragePathAliases.USER_DATA}/$userId/$packageName/cache")
+        if (userId == 0) add("${StoragePathAliases.APP_DATA}/$packageName/cache")
     }
     return roots.any { path == it || path.startsWith("$it/") }
 }

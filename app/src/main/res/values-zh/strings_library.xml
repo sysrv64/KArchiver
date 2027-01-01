@@ -22,12 +22,9 @@
 <string name="library_drawer_guide_prompt_body">要观看侧边栏标签和收藏的快速动画引导吗？</string>
 <string name="library_drawer_guide_start">开始引导</string>
 <string name="library_drawer_guide_skip">跳过</string>
-<string name="library_drawer_guide_badge_remove">移除标签页</string>
-<string name="library_drawer_guide_badge_add">添加标签页</string>
     <string name="library_progress_status">%1$s • %2$d%%</string>
     <string name="library_recents_title">最近</string>
     <string name="library_desc_back">返回</string>
-    <string name="library_desc_rescan">重新扫描</string>
     <string name="library_recents_scanning_storage">正在扫描存储空间…</string>
     <string name="library_recents_folder">文件夹</string>
     <string name="library_recents_file">文件</string>
@@ -42,8 +39,6 @@
     <string name="library_history_filter_all">全部</string>
     <string name="library_history_filter_folders">文件夹</string>
     <string name="library_history_filter_files">文件</string>
-    <string name="library_desc_newest_first">最新在前</string>
-    <string name="library_desc_oldest_first">最早在前</string>
     <string name="library_open_in_folder">在文件夹中打开</string>
     <string name="library_file_location_unavailable">此文件已丢失，或无法访问其所在文件夹</string>
     <string name="library_file_highlighted">已高亮的文件</string>
@@ -130,9 +125,6 @@
     <plurals name="library_trash_empty_text">
         <item quantity="other">要永久删除全部 %1$d 个项目吗？此操作无法撤销。</item>
     </plurals>
-    <string name="library_native_fallback_title">受限模式</string>
-    <string name="library_native_fallback_message">原生压缩引擎未能加载，KArchiver 已切换到受限的内置后备方案。它只能创建和打开普通 ZIP 压缩包，不支持加密压缩包。</string>
-    <string name="library_native_fallback_ok">知道了</string>
     <string name="library_recents_filter_archives">全部压缩包</string>
     <string name="library_recents_filter_today">今天</string>
     <string name="library_recents_filter_apks">APK</string>

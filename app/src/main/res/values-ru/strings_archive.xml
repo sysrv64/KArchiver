@@ -5,7 +5,6 @@
     <string name="archive_invalid_permissions">Недопустимые права</string>
     <string name="archive_extract_entries_failed">Не удалось извлечь записи</string>
     <string name="archive_extract_archive_failed">Не удалось извлечь архив</string>
-    <string name="archive_nothing_to_share">Нечего отправить</string>
     <string name="archive_cannot_share">Не удалось отправить</string>
     <string name="archive_cannot_open_with">Не удалось открыть в этом приложении</string>
     <string name="archive_nested_extract_to_open">Извлеките вложенный архив, чтобы открыть его</string>
@@ -15,9 +14,7 @@
     <string name="archive_dismiss">Закрыть</string>
     <string name="archive_access_unavailable">Доступ к хранилищу запрещён или не удалось его подтвердить.</string>
     <string name="archive_preview_unavailable">Предпросмотр недоступен</string>
-    <string name="archive_read_only">Архив доступен только для чтения</string>
     <string name="archive_empty_folder">Пустая папка</string>
-    <string name="archive_copy">Копировать</string>
     <string name="archive_extract">Извлечь</string>
     <string name="archive_more_actions">Другие действия</string>
     <string name="archive_extract_here">Извлечь сюда</string>
@@ -27,13 +24,10 @@
     <string name="archive_cancel">Отмена</string>
     <string name="archive_compress_title">Сжать в архив</string>
     <string name="archive_name_label">Имя архива</string>
-    <string name="archive_zip">ZIP</string>
-    <string name="archive_7z">7Z</string>
     <string name="archive_password_optional">Пароль (необязательно)</string>
     <string name="archive_will_be_created">Будет создан: %1$s</string>
     <string name="archive_compress_action">Сжать</string>
     <string name="archive_default_base">archive</string>
-    <string name="archive_default_name_pattern">%1$s-archive.zip</string>
     <string name="archive_processes_title">Процессы</string>
     <string name="archive_back">Назад</string>
     <string name="archive_clear_finished">Очистить завершённые</string>
