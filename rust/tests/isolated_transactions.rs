@@ -519,3 +519,123 @@ fn search_across_split_streams_preserves_every_borrowed_offset() {
         }
     }
 }
+
+fn classic_parts(root: &Path, fixture: &str) -> Vec<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../app/src/test/resources/molt")
+        .join(format!("classic-{fixture}-fixture.zip"));
+    let mut bundle = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+    (0..bundle.len())
+        .map(|i| {
+            let mut input = bundle.by_index(i).unwrap();
+            let path = root.join(input.enclosed_name().unwrap());
+            std::io::copy(&mut input, &mut File::create(&path).unwrap()).unwrap();
+            path
+        })
+        .collect()
+}
+
+#[test]
+fn classic_volumes_use_the_same_catalog_verify_extract_and_sift_routes() {
+    for fixture in [
+        "split-infozip",
+        "split-zip64",
+        "spanned-infozip",
+        "spanned-zip64",
+        "spanned-no-fit",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let paths = classic_parts(root.path(), fixture);
+        let before: Vec<_> = paths.iter().map(|p| fs::read(p).unwrap()).collect();
+        let split = fixture.starts_with("split");
+        let (name, data) = if split {
+            (
+                "entry-42.dat",
+                (0..8193 + 42 * 3)
+                    .map(|j| (42 * 31 + j * 17 + (j >> 7) * 19) as u8)
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            ("e0042", vec![42])
+        };
+        assert_read_and_verify(&paths, "stock.z01", name, &data);
+        let out = root.path().join("out");
+        fs::create_dir(&out).unwrap();
+        extract_and_publish(&paths, "stock.zip", &out, &[name.into()]);
+        assert_eq!(fs::read(out.join(name)).unwrap(), data);
+        let (_files, fds) = descriptors(&paths);
+        let mut buf = vec![0; 1024 * 1024];
+        let used = karchiver_rs::sift::scan_isolated_set(
+            &fds,
+            "stock.z01",
+            r#"{"needles":["0042","entry-42"],"includeIndex":true}"#,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut buf,
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&buf[..used]).unwrap();
+        assert!(
+            report["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["name"] == name),
+            "{fixture}"
+        );
+        for (path, original) in paths.iter().zip(before) {
+            assert_eq!(fs::read(path).unwrap(), original);
+        }
+    }
+}
+
+#[test]
+fn inconsistent_classic_geometry_is_rejected_before_staging_any_output() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = classic_parts(root.path(), "split-zip64");
+    let last = paths.last().unwrap();
+    let original = fs::read(last).unwrap();
+    let e = original
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .unwrap();
+    let c = original
+        .windows(4)
+        .position(|w| w == b"PK\x01\x02")
+        .unwrap();
+    let (_files, fds) = descriptors(&paths);
+    let mut buf = vec![0; 65536];
+    assert!(inspection::inspect_set(&fds[1..], "stock.zip", b"", &mut buf).is_err());
+    for pos in [
+        e - 16,
+        e - 12,
+        e - 4,
+        e - 76 + 16,
+        e - 76 + 20,
+        e - 76 + 32,
+        e - 76 + 48,
+        e + 4,
+        c + 34,
+        c + 45,
+        c + 31,
+    ] {
+        let mut changed = original.clone();
+        changed[pos] ^= 0x80;
+        fs::write(last, &changed).unwrap();
+        let scratch = tempfile::tempfile().unwrap();
+        assert!(
+            inspection::transaction::run(
+                Operation::Extract,
+                &fds,
+                "stock.zip",
+                b"",
+                r#"{"op":"extract","names":[],"relaxed":false}"#,
+                scratch.as_raw_fd(),
+                &mut buf
+            )
+            .is_err(),
+            "position {pos}"
+        );
+        assert_eq!(scratch.metadata().unwrap().len(), 0);
+        assert_eq!(fs::read(last).unwrap(), changed);
+    }
+}

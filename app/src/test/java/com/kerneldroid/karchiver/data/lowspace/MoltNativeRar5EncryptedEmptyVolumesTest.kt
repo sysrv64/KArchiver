@@ -64,7 +64,7 @@ class MoltNativeRar5EncryptedEmptyVolumesTest {
             assertEquals(0L, empty.size)
             assertTrue(empty.encrypted && !empty.isDirectory)
             assertEquals(1, empty.rarStoredParts!!.size)
-            assertEquals(profile.packedEmpty, empty.rarStoredParts!!.sumOf { it.length })
+            assertEquals(profile.packedEmpty, empty.rarStoredParts.sumOf { it.length })
             // Isolate the empty record through the exact real native reader.
             MoltSplitArchiveAccess.open(parts.first(), false).use { source ->
                 for (bad in listOf(null, "wrong".toByteArray())) {

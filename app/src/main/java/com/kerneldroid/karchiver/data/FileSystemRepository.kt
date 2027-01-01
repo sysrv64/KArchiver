@@ -378,7 +378,7 @@ class FileSystemRepository {
 
     private fun hasEmulatedPermissions(file: File): Boolean {
         val path = runCatchingCancellable { file.canonicalPath }.getOrDefault(file.absolutePath)
-        return path == "/sdcard" || path.startsWith("/sdcard/") ||
+        return path == StoragePathAliases.LEGACY_EXTERNAL || path.startsWith("${StoragePathAliases.LEGACY_EXTERNAL}/") ||
             path == "/storage/emulated" || path.startsWith("/storage/emulated/") ||
             (path.startsWith("/storage/") && path != "/storage" && !path.startsWith("/storage/self")) ||
             (path.startsWith("/mnt/user/") && "/emulated/" in path)
@@ -515,7 +515,7 @@ class FileSystemRepository {
             val cancelled = transferCancellation()
             val request = ShareStaging.createRequest(cache)
             val dest = File(request, file.name.takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "file")
-            val maxBytes = (request.usableSpace - 16L * 1024L * 1024L).coerceAtLeast(0L)
+            val maxBytes = (availableStorageBytes(request) - 16L * 1024L * 1024L).coerceAtLeast(0L)
             var ready = false
             try {
                 val copied = stageOpenThroughAuthorizedRoute(

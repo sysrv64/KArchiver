@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
@@ -84,7 +85,7 @@ internal object MoltJournalLock {
                         // No unlink, no new file open, no retry loop on close.
                         // If close fails, the process retains the lock rather
                         // than deliberately starting another writer.
-                        runCatching { entry.channelOwner.close() }
+                        bestEffort { entry.channelOwner.close() }
                     }
                 }
             }
@@ -152,7 +153,7 @@ internal object MoltJournalLock {
                 acquire(stream.channel, stream, write, verify)
             }
         } catch (failure: Throwable) {
-            runCatching { descriptor.close() }
+            bestEffort { descriptor.close() }
             throw failure
         }
     }
@@ -207,7 +208,7 @@ internal object MoltJournalLock {
             verify()
             return Held(write, owner, lock, verify)
         } catch (failure: Throwable) {
-            runCatching { owner.close() }
+            bestEffort { owner.close() }
             throw failure
         }
     }

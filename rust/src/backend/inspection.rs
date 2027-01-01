@@ -8,7 +8,7 @@ use crate::error::{ArchiveError, Result};
 use crate::format::{self, Format};
 use crate::io_util::{self, Limits, NameHintGuard};
 
-pub const MAX_PARTS: usize = 128;
+pub const MAX_PARTS: usize = 192;
 pub const MAX_ENTRIES: usize = super::ISOLATED_MAX_ENTRIES;
 pub const MAX_NAME_BYTES: usize = 65_535 * 3;
 pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
@@ -17,7 +17,7 @@ pub const MAX_HINT_BYTES: usize = 4096;
 pub(crate) const MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
 // Streaming work is independent of the size of a returned member or a
 // decoder dictionary. Background search deliberately has a smaller quota.
-pub(crate) const MAX_SIFT_READ_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_SIFT_READ_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_BROWSE_READ_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_BROWSE_DECODED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const OP_MEMBER: i32 = 1;
@@ -134,6 +134,7 @@ impl CatalogBudget {
     }
 }
 
+mod classic_zip;
 pub(crate) mod edit;
 mod reader;
 pub mod transaction;
@@ -188,6 +189,32 @@ pub(crate) fn prepare_set<'a>(
     password: &'a [u8],
     budget: u64,
 ) -> Result<(InspectionReader, Format, Option<&'a str>)> {
+    prepare_with_limits(
+        fds,
+        name_hint,
+        password,
+        budget,
+        (MAX_ENTRIES, MAX_METADATA_BYTES),
+    )
+}
+
+pub(crate) fn prepare_sift(
+    fds: &[i32],
+    name_hint: &str,
+    directory_limits: (usize, u64),
+) -> Result<(InspectionReader, Format)> {
+    let (file, format, _) =
+        prepare_with_limits(fds, name_hint, &[], MAX_SIFT_READ_BYTES, directory_limits)?;
+    Ok((file, format))
+}
+
+fn prepare_with_limits<'a>(
+    fds: &[i32],
+    name_hint: &str,
+    password: &'a [u8],
+    budget: u64,
+    directory_limits: (usize, u64),
+) -> Result<(InspectionReader, Format, Option<&'a str>)> {
     if fds.is_empty() || fds.len() > MAX_PARTS {
         return Err(ArchiveError::limit("volume count"));
     }
@@ -209,14 +236,18 @@ pub(crate) fn prepare_set<'a>(
         .map(|&fd| read_only_file(fd))
         .collect::<Result<Vec<_>>>()?;
     let file = InspectionReader::from_parts(parts, budget)?;
-    let format = file.clone().run(|mut probe| {
-        let head = io_util::read_head_from_reader(&mut probe)?;
+    let (file, format) = file.run(|mut source| {
+        let head = io_util::read_head_from_reader(&mut source.clone())?;
+
         let format = format::detect_from_head(&head, Some(name_hint))?;
         validate_compressor_magic(format, &head)?;
         if fds.len() > 1 && !matches!(format, Format::Zip | Format::SevenZ | Format::Rar) {
             return Err(ArchiveError::Unsupported("volume format".into()));
         }
-        Ok(format)
+        if fds.len() > 1 && format == Format::Zip && head.starts_with(b"PK\x07\x08") {
+            source = classic_zip::normalize(source, directory_limits)?;
+        }
+        Ok((source, format))
     })?;
     Ok((file, format, (!pw.is_empty()).then_some(pw)))
 }

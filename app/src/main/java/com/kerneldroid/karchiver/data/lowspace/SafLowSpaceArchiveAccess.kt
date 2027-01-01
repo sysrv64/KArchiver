@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.content.ContentResolver
 import android.net.Uri
 import com.kerneldroid.karchiver.data.storage.AppVolume
@@ -200,7 +201,7 @@ class SafLowSpaceArchiveAccess private constructor(
                     writable = writable,
                 )
             } catch (_: Exception) {
-                runCatching { pfd.close() }
+                bestEffort { pfd.close() }
                 null
             }
         }

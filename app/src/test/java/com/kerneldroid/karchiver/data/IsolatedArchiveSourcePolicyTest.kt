@@ -18,7 +18,7 @@ class IsolatedArchiveSourcePolicyTest {
     }
 
     @Test fun paddingRollsOverAtOneHundredFromEitherEnd() {
-        val set = (1..128).map { "example.zip." + it.toString().padStart(2, '0') }
+        val set = (1..192).map { "example.zip." + it.toString().padStart(2, '0') }
         for (selected in listOf(set.first(), set.last())) {
             assertEquals(set, IsolatedVolumes.resolve(selected, set.reversed().asSequence()))
         }
@@ -30,7 +30,7 @@ class IsolatedArchiveSourcePolicyTest {
             listOf("a.z01", "a.z02"), listOf("a.rar", "a.r01"),
             listOf("a.7z.001", "a.7z.003"), listOf("a.zip.001", "A.ZIP.001", "a.zip.002"),
             listOf("a.part1.rar", "a.part01.rar"), listOf("a.7z.002"),
-            (1..129).map { "a.7z.$it" }
+            (1..193).map { "a.7z.$it" }
         )) {
             assertThrows(SecurityException::class.java) {
                 IsolatedVolumes.resolve(set.first(), set.asSequence())

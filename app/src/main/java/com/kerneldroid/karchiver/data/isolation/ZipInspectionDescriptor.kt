@@ -1,6 +1,6 @@
 package com.kerneldroid.karchiver.data.isolation
 
-import android.annotation.TargetApi
+import androidx.annotation.RequiresApi
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
@@ -8,7 +8,7 @@ import android.system.StructStat
 import com.kerneldroid.karchiver.data.lowspace.moltDescriptorStatusFlags
 
 /** Resource identity and mode checks independent of the archive parser. */
-@TargetApi(29)
+@RequiresApi(29)
 internal object ZipInspectionDescriptor {
     fun readOnlyRegular(pfd: ParcelFileDescriptor): StructStat? {
         val flags = moltDescriptorStatusFlags(pfd) ?: return null

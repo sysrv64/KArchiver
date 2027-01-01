@@ -56,17 +56,22 @@ require(!fdroidBuild || (isolatedZipInspection && !testMode && !releaseGate && b
 val generatedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
 
 abstract class IsolatedTestFixtures : DefaultTask() {
-    @get:InputFile abstract val rarVolumes: RegularFileProperty
+    @get:InputFiles abstract val volumes: ConfigurableFileCollection
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction fun copyVolumes() {
-        val source = rarVolumes.get().asFile
-        source.copyTo(outputDir.file(source.name).get().asFile, overwrite = true)
+        outputDir.get().asFile.deleteRecursively()
+        volumes.forEach { source ->
+            source.copyTo(outputDir.file(source.name).get().asFile, overwrite = true)
+        }
     }
 }
 
 val isolatedTestFixtures = tasks.register<IsolatedTestFixtures>("isolatedTestFixtures") {
-    rarVolumes.set(layout.projectDirectory.file("src/test/resources/molt/native-rar5-store-volumes.bin"))
+    volumes.from(fileTree("src/test/resources/molt") {
+        include("native-rar5-store-volumes.bin", "classic-spanned-*-fixture.zip",
+            "classic-split-infozip-fixture.zip", "classic-split-zip64-fixture.zip")
+    })
 }
 
 android {
@@ -126,21 +131,23 @@ android {
     }
 
     // Only the selected entry point is compiled. Release always uses live tasks.
+    // All supported languages must remain available when the user switches offline.
+    bundle { language { enableSplit = false } }
     sourceSets {
         if (!prebuiltNative) {
             // Source-build mode never packages stale developer-staged native
             // libraries. Only Cargo's generated source directory is admitted.
-            getByName("main").jniLibs.setSrcDirs(emptyList<String>())
+            getByName("main").jniLibs.directories.clear()
         }
         if (testMode) {
-            getByName("release").kotlin.srcDir("src/live/kotlin")
+            getByName("release").kotlin.directories.add("src/live/kotlin")
             getByName("debug").apply {
-                kotlin.srcDir("src/testMode/kotlin")
-                res.srcDir("src/testMode/res")
+                kotlin.directories.add("src/testMode/kotlin")
+                res.directories.add("src/testMode/res")
             }
-            maybeCreate("testDebug").kotlin.srcDir("src/testModeUnit/kotlin")
+            maybeCreate("testDebug").kotlin.directories.add("src/testModeUnit/kotlin")
         } else {
-            getByName("main").kotlin.srcDir("src/live/kotlin")
+            getByName("main").kotlin.directories.add("src/live/kotlin")
         }
     }
     buildTypes {
@@ -193,15 +200,13 @@ android {
     lint {
         abortOnError = true
         checkReleaseBuilds = true
-        // Existing non-security localization findings remain visible in
-        // reports while their separate migration is pending.
-        warning += setOf(
-            "LocalContextGetResourceValueCall",
-            "NonObservableLocale",
-            "ImpliedQuantity",
-        )
         error += "NotificationPermission"
     }
+}
+
+// JVM tests exercise the JNI bridge, including the missing-library path.
+tasks.withType<Test>().configureEach {
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
 // A Linux host .so is not an Android ABI library. CI supplies its own
@@ -253,7 +258,7 @@ dependencies {
     implementation(libs.nightzuku.provider)
 
     testImplementation(libs.junit)
-    testImplementation("org.json:json:20240303")
+    testImplementation(libs.json)
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:${libs.versions.coroutines.get()}")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

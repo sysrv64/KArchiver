@@ -147,23 +147,37 @@ class MoltClassicSpannedDirectoryTest {
         }
     }
 
-    @Test fun genuineDistributedDirectoryTooLargeForBoundedFirstCutRefusesWithoutMutation() {
-        val final = MoltClassicZipTest.fixture(temp.newFolder(), "classic-spanned-no-fit-fixture.zip")
+    @Test fun tinyFinalVolumeRequiresTheWholeFirstGroupBeforeAnyReclaim() {
+        val profile = Profile("classic-spanned-no-fit-fixture.zip", 900, 6000, false)
+        val final = fixture(profile)
         val original = MoltClassicZipTest.bytes(final)
         val destination = temp.newFolder()
-        val engine = LowSpaceZipEngine(temp.newFolder())
-        MoltClassicZipAccess.open(final, false).use {
-            assertTrue(it.hasSpannedDirectory)
-            assertEquals(901, LowSpaceZipFormat.parse(it).physicalEntries.size)
-        }
+        val journal = temp.newFolder()
+        val identity = MoltClassicZipAccess.namedIdentity(final).toString()
+        val engine = LowSpaceZipEngine(journal, expectedDirectIdentity = identity)
         val plan = engine.inspect(final, destination)
-        assertFalse(plan.toString(), plan.eligible)
-        assertEquals(LowSpaceFailure.MULTI_VOLUME, plan.failure)
-        assertTrue(plan.toString(), plan.failureDetail.orEmpty().contains("cannot fit the final volume"))
+        assertTrue(plan.toString(), plan.eligible)
+        assertTrue(plan.lowSpaceRequiredBytes >= 16L * 1024 * 1024 + 890L * 4096)
+        engine.availableSpaceCeiling = 17L * 1024 * 1024
         val result = engine.run(final, destination)
         assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+        assertEquals(LowSpaceFailure.INSUFFICIENT_SPACE, (result as LowSpaceRunResult.Failed).failure)
         assertTrue(destination.listFiles()!!.isEmpty())
         MoltClassicZipTest.verifyUnchanged(original, final)
         assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+
+        engine.availableSpaceCeiling = null
+        var pause = false
+        val first = engine.run(final, destination,
+            onProgress = { if (it.phase == LowSpacePhase.SHRINKING) pause = true },
+            isCancelled = { pause })
+        assertTrue(first.toString(), first is LowSpaceRunResult.Paused)
+        assertTrue((first as LowSpaceRunResult.Paused).filesDone in 890..900)
+        val lengths = MoltClassicZipTest.lengths(final)
+        assertTrue(lengths.zip(original).all { (length, bytes) -> length <= bytes.size })
+        val resumed = LowSpaceZipEngine(journal).resumePendingJob(expectedArchive = final, expectedDestination = destination)
+        assertTrue(resumed.toString(), resumed is LowSpaceRunResult.Completed)
+        verifyAll(destination, profile)
+        assertEquals(listOf(4L, 0L, 22L), MoltClassicZipTest.lengths(final))
     }
 }

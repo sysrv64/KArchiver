@@ -39,7 +39,7 @@ private const val COPY_WINDOW = 4L * 1024 * 1024
 private fun checkPublicationSpace(parent: File, scratch: ParcelFileDescriptor) {
     val size = scratch.statSize
     if (size < 0) changedSource()
-    val available = parent.usableSpace - RESERVE
+    val available = availableStorageBytes(parent) - RESERVE
     if (available >= size) return
     val sameStore = Os.stat(parent.absolutePath).st_dev == Os.fstat(scratch.fileDescriptor).st_dev ||
         IsolatedZipInspector.sharesCacheVolume(parent)
@@ -51,7 +51,7 @@ private fun checkPublicationSpace(parent: File, scratch: ParcelFileDescriptor) {
 /** No published file or parent directory is ever writable by the worker. */
 private suspend fun <T> withScratch(block: suspend (ParcelFileDescriptor, Long) -> T): T {
     val cache = IsolatedZipInspector.cacheDir()
-    val available = cache.usableSpace - RESERVE - COPY_WINDOW
+    val available = availableStorageBytes(cache) - RESERVE - COPY_WINDOW
     if (available <= 0) throw IOException("No space for isolated archive transaction")
     val path = File.createTempFile("archive-worker-", ".tmp", cache)
     try {
@@ -95,6 +95,7 @@ internal suspend fun <T> workerTask(taskId: Long, scratch: ParcelFileDescriptor?
     }
 }
 
+@RequiresApi(29)
 internal suspend fun FileSystemRepository.extractIsolated(
     archive: File, dest: File, password: CharArray?, elevated: ElevatedFS?, mode: String,
     selection: List<String>?, taskId: Long, relaxed: Boolean, replace: Set<String>
@@ -107,7 +108,7 @@ internal suspend fun FileSystemRepository.extractIsolated(
         val limit = if (relaxed) available else minOf(available, ArchiveInspectionPolicy.MAX_TRANSACTION_BYTES)
         val (manifest, sources) = withIsolatedInputs(archive, elevated, mode, ArchiveInspectionPolicy.MAX_TRANSACTION_BYTES) { inputs, files ->
             // Acquisition can itself consume private storage on the root staging route.
-            val afterStaging = minOf(limit, IsolatedZipInspector.cacheDir().usableSpace - RESERVE - COPY_WINDOW)
+            val afterStaging = minOf(limit, availableStorageBytes(IsolatedZipInspector.cacheDir()) - RESERVE - COPY_WINDOW)
             if (afterStaging <= 0) throw IOException("No space for isolated archive transaction")
             workerTask(taskId, scratch) {
                 IsolatedZipInspector.extract(inputs, archive.name, password, request, scratch, afterStaging)
@@ -209,6 +210,7 @@ private suspend fun FileSystemRepository.publishElevated(
 
 private fun limit(): Nothing = throw IsolatedInspectionException(ArchiveInspectionStatus.LIMIT)
 
+@RequiresApi(29)
 private class EditInputs : AutoCloseable {
     val descriptors = ArrayList<ParcelFileDescriptor>()
     private val paths = ArrayList<File?>()
@@ -344,12 +346,12 @@ internal suspend fun editArchiveIsolated(
                 committed = true
                 RustBridge.recordIsolatedEditNotice(taskId, notice)
             } finally {
-                if (!committed) runCatching {
+                if (!committed) bestEffort {
                     val named = Os.lstat(pending.absolutePath)
                     val opened = Os.fstat(out)
                     if (named.st_dev == opened.st_dev && named.st_ino == opened.st_ino) Os.remove(pending.absolutePath)
                 }
-                runCatching { Os.close(out) }
+                bestEffort { Os.close(out) }
             }
         }
     }

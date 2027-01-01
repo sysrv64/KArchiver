@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
@@ -149,7 +150,7 @@ internal class AndroidLowSpaceArchiveAccess private constructor(
                 if (!access.verifyNamedSource()) refuseSource()
                 return access
             } catch (e: Throwable) {
-                runCatching { descriptor.close() }
+                bestEffort { descriptor.close() }
                 throw e
             }
         }

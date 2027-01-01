@@ -48,6 +48,7 @@ pub(crate) struct InspectionReader {
     position: u64,
     start: u64,
     length: u64,
+    zip_directory: Option<Arc<[u8]>>,
 }
 
 impl InspectionReader {
@@ -96,9 +97,20 @@ impl InspectionReader {
                 }),
             }),
             position: 0,
+            zip_directory: None,
             start: 0,
             length,
         })
+    }
+
+    // Hide the four-byte split marker. Cloned cursors share the normalized
+    // directory, the same read budget and the same pinned payload descriptors.
+    pub(super) fn with_zip_directory(mut self, physical: u64, bytes: Vec<u8>) -> Self {
+        self.start = 4;
+        self.position = 0;
+        self.length = physical - self.start + bytes.len() as u64;
+        self.zip_directory = Some(bytes.into());
+        self
     }
 
     pub(crate) fn metadata(&self) -> &Metadata {
@@ -113,6 +125,7 @@ impl InspectionReader {
         self.source.parts.iter().map(|part| Self {
             source: Arc::clone(&self.source),
             position: 0,
+            zip_directory: None,
             start: part.start,
             length: part.metadata.len(),
         })
@@ -171,6 +184,19 @@ impl Read for InspectionReader {
             ledger.refused = Some(Refusal::Limit);
             return Err(io_util::limit_error());
         }
+        let payload_end = self.length - self.zip_directory.as_ref().map_or(0, |b| b.len() as u64);
+        if let Some(tail) = &self.zip_directory
+            && self.position >= payload_end
+        {
+            let offset = (self.position - payload_end) as usize;
+            let count = (out.len() as u64)
+                .min(ledger.remaining)
+                .min(self.length - self.position) as usize;
+            out[..count].copy_from_slice(&tail[offset..offset + count]);
+            ledger.remaining -= count as u64;
+            self.position += count as u64;
+            return Ok(count);
+        }
         let absolute = self.start + self.position;
         let index = self.source.parts.partition_point(|p| p.start <= absolute) - 1;
         let part = &self.source.parts[index];
@@ -178,7 +204,7 @@ impl Read for InspectionReader {
         let want = (out.len() as u64)
             .min(ledger.remaining)
             .min(part.metadata.len() - offset)
-            .min(self.length - self.position) as usize;
+            .min(payload_end - self.position) as usize;
         let count = read_at(&part.file, &mut out[..want], offset).inspect_err(|error| {
             // Interrupted reads are retryable and spent no bytes.
             if error.kind() != io::ErrorKind::Interrupted {

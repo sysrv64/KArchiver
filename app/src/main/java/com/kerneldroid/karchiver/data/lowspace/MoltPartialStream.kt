@@ -3,6 +3,7 @@ package com.kerneldroid.karchiver.data.lowspace
 import android.os.Build
 import android.system.Os
 import android.system.OsConstants
+import com.kerneldroid.karchiver.data.bestEffort
 import com.kerneldroid.karchiver.data.RustBridge
 import java.io.File
 import java.nio.file.Files
@@ -246,7 +247,7 @@ internal class MoltPartialStream(
                         // durably sync the exact output before CLEANUP.
                         verifyFinal(r,ticket)
                         r=wal.save(r.copy(phase=MoltPartialJournal.Phase.CLEANUP))
-                        observer?.let { runCatching { it(listOf(r.target)) } }
+                        observer?.let { bestEffort { it(listOf(r.target)) } }
                     }
                     MoltPartialJournal.Phase.CLEANUP -> {
                         val src=checkNotNull(access); val ticket=ticket(r)
@@ -302,7 +303,7 @@ internal class MoltPartialStream(
             }
         } catch(e: LowSpaceException) {
             cleanupUntouchedCreate(r, access)
-            runCatching { report(if(e.failure==LowSpaceFailure.CANCELLED) LowSpacePhase.PAUSED else LowSpacePhase.FAILED) }
+            bestEffort { report(if(e.failure==LowSpaceFailure.CANCELLED) LowSpacePhase.PAUSED else LowSpacePhase.FAILED) }
             return if(e.failure==LowSpaceFailure.CANCELLED) LowSpaceRunResult.Paused(r.pending().filesDone,1,r.sourceSize-(access?.length ?: 0L))
                 else LowSpaceRunResult.Failed(e.failure,e.message)
         } catch(e: Exception) {
@@ -313,7 +314,7 @@ internal class MoltPartialStream(
 
     private fun cleanupUntouchedCreate(r: MoltPartialJournal.Record, access: LowSpaceArchiveAccess?) {
         if (r.phase != MoltPartialJournal.Phase.CREATE || r.remaining != r.frames.size || access == null) return
-        runCatching {
+        bestEffort {
             verifySource(r, access, r.frames.size)
             ledger.reclaim(r.scope)
             wal.finish(r)
@@ -323,7 +324,7 @@ internal class MoltPartialStream(
     private fun finish(r: MoltPartialJournal.Record,ticket: MoltStageLedger.Ticket,deleted:Boolean): LowSpaceRunResult {
         verifyFinal(r,ticket)
         wal.finish(r)
-        runCatching { ledger.forgetPublished(ticket) }
+        bestEffort { ledger.forgetPublished(ticket) }
         val left=if(deleted) 0L else checkNotNull(MoltFrame.trailer(r.kind)).size.toLong()
         progress(LowSpaceProgress(LowSpacePhase.COMPLETED,r.target.name,1,1,r.total,r.total,left,r.sourceSize-left,free(r.dest)))
         return LowSpaceRunResult.Completed(1,r.total,r.sourceSize-left,deleted)
@@ -424,7 +425,6 @@ internal class MoltPartialStream(
                 // XZ CRC32, CRC64 or SHA-256; not the unchecked stream profile.
                 LowSpaceFormatKind.XZ -> (head[7].toInt() and 255) in setOf(1,4,10)
                 LowSpaceFormatKind.ZSTD, LowSpaceFormatKind.LZ4 -> head[4].toInt() and 4 != 0
-                else -> false
             }
         }
         fun eligible(frame:MoltFrame,source:RandomAccessSource,kind:LowSpaceFormatKind):Boolean {
@@ -502,8 +502,8 @@ internal class MoltPartialStream(
                 return directNamedIdentity(next)==firstId && parentIdentity(dest)==parent
             } catch(_:Exception) { return false }
             finally {
-                for((f,id) in names) runCatching { if(directNamedIdentity(f)==id) Files.delete(f.toPath()) }
-                runCatching { fsyncDir(dest) }
+                for((f,id) in names) bestEffort { if(directNamedIdentity(f)==id) Files.delete(f.toPath()) }
+                bestEffort { fsyncDir(dest) }
             }
         }
     }

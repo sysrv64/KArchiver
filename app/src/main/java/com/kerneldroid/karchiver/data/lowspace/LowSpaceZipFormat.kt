@@ -595,6 +595,8 @@ internal object WinZipAesCrypto {
      * WinZip AE-1/AE-2 AES-CTR keystream uses a 16-byte little-endian counter starting at 1.
      */
     class CtrDecryptor(encKey: ByteArray) : Closeable {
+        // Only the counter block enters AES. File data is XORed with the WinZip CTR stream.
+        @android.annotation.SuppressLint("GetInstance")
         private val cipher = Cipher.getInstance("AES/ECB/NoPadding").apply {
             init(Cipher.ENCRYPT_MODE, SecretKeySpec(encKey, "AES"))
         }

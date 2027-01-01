@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.bestEffort
 import java.io.EOFException
 import java.io.File
 import java.nio.file.Files
@@ -213,6 +214,10 @@ internal class MoltClassicZipAccess private constructor(
     }
 
     val hasSpannedDirectory: Boolean get() = view.directoryDisk != parts.lastIndex
+
+    fun requireJournalBudget(destination: File) {
+        LowSpaceZipJournal.requireClassicBudget(vector.files(archive), identity, destination, view.trailer.size)
+    }
 
     /** The kept logical prefix cannot include old central bytes. A new
      * directory must fit the final physical volume, even if old metadata
@@ -497,8 +502,8 @@ internal class MoltClassicZipAccess private constructor(
     }
 
     companion object {
-        const val MAX_PARTS = 100 // .z01 .. .z99, plus final .zip
-        const val MAX_TRAILER = 128 * 1024
+        const val MAX_PARTS = MoltSplitArchiveAccess.MAX_PARTS
+        const val MAX_TRAILER = 512 * 1024
         // Bound every arithmetic domain even for sparse, very large sources.
         // The unchanged-width central record requirement below remains stricter
         // for legacy local offsets that would exceed their 32-bit field.
@@ -579,7 +584,7 @@ internal class MoltClassicZipAccess private constructor(
                     val suffix = name.substring(prefix.length)
                     if (suffix.isEmpty() || suffix.any { it !in '0'..'9' }) continue
                     val number = suffix.toIntOrNull()
-                    if (number == null || number !in 1..99 || name != dataName(final, number - 1).name ||
+                    if (number == null || number !in 1 until MAX_PARTS || name != dataName(final, number - 1).name ||
                         numbered.put(number, child.toFile()) != null
                     ) refuseClassic("Ambiguous classic ZIP data volume")
                 }
@@ -696,7 +701,7 @@ internal class MoltClassicZipAccess private constructor(
                     if (expectedLengths != null && it.liveLengths() != expectedLengths) refuseSource()
                 }
             } catch (e: Throwable) {
-                for (part in opened.asReversed()) runCatching { part.close() }
+                for (part in opened.asReversed()) bestEffort { part.close() }
                 throw e
             }
         }

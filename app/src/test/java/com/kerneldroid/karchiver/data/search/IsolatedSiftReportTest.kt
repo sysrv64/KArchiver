@@ -35,7 +35,7 @@ class IsolatedSiftReportTest {
             { parse(normal.replace("docs/notes β.txt", ".hidden/notes.txt"), hide = true) }
         )) {
             assertEquals(ArchiveInspectionStatus.INVALID,
-                assertThrows(IsolatedInspectionException::class.java) { action() }.status)
+                assertThrows(IsolatedInspectionException::class.java) { fail("Unexpected successful result ${action()}") }.status)
         }
         assertEquals(1, parse(limit = 19).hits.size) // Native one-byte EOF lookahead.
     }

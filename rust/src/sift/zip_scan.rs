@@ -1,7 +1,7 @@
 //! Budget central-directory allocation before constructing a general-purpose ZIP decoder.
 use super::*;
 use std::io::{self, BufReader};
-const CD_LIMIT: u64 = 4 * MIB;
+pub(super) const CD_LIMIT: u64 = 4 * MIB;
 fn le16(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes(b[i..i + 2].try_into().unwrap())
 }

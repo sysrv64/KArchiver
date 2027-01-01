@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
@@ -115,7 +116,7 @@ private class AndroidOutput(
                 }
                 return created
             } catch (failure: Throwable) {
-                runCatching { descriptor.close() }
+                bestEffort { descriptor.close() }
                 // No subsequent path operation is authorized by a failed
                 // initial identity proof.
                 throw failure
@@ -149,7 +150,7 @@ private class HostOutput(
                 )
                 return created
             } catch (failure: Throwable) {
-                runCatching { channel.close() }
+                bestEffort { channel.close() }
                 throw failure
             }
         }

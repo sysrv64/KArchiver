@@ -6,6 +6,7 @@ import android.system.OsConstants
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import com.kerneldroid.karchiver.data.bestEffort
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -97,10 +98,10 @@ internal class MoltStageLedger(private val journalDir: File, private val recordL
             channel.position(0)
             return Created(recorded, channel)
         } catch (failure: Throwable) {
-            runCatching { channel.close() }
+            bestEffort { channel.close() }
             // A failed marker write cannot authorize an unlink. Preserve
             // unknown files/evidence rather than guessing from the name.
-            ticket?.let { runCatching { abort(it) } }
+            ticket?.let { bestEffort { abort(it) } }
             throw failure
         }
     }
@@ -186,12 +187,12 @@ internal class MoltStageLedger(private val journalDir: File, private val recordL
             if (Files.notExists(ticket.file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 // A disconnected or replaced directory can make a live
                 // temporary appear absent. Keep that ownership evidence.
-                if (confirmedMissing(ticket, allowLegacy = sameScope)) runCatching { forget(ticket) }
+                if (confirmedMissing(ticket, allowLegacy = sameScope)) bestEffort { forget(ticket) }
                 continue
             }
             if (!sameScope) continue
             // Any I/O or ownership failure preserves the record.
-            runCatching { abort(ticket) }
+            bestEffort { abort(ticket) }
         }
         if (Files.notExists(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             records = -1
@@ -416,6 +417,27 @@ internal class MoltStageLedger(private val journalDir: File, private val recordL
     companion object {
         const val DIRECTORY = "low-space-zip.staging"
         const val MARKER_BYTES = 32
+        /** Upper bound for the simultaneously durable tickets of a large ZIP cut.
+         * Only the parent and the random staging name appear in each ticket.
+         * Allow 1 KiB for fixed keys, checksum, identities and marker. */
+        fun ticketAllowance(archive: File, sourceId: String, root: File, paths: Sequence<String>, unit: Long): Long {
+            fun escaped(value: String): Long = value.sumOf { c ->
+                when {
+                    c.code !in 0x20..0x7e -> 6L
+                    c in " \\=:#!" -> 2L
+                    else -> 1L
+                }
+            }
+            val fixed = 1024L + escaped(archive.absolutePath) + escaped(sourceId) + 2 * escaped(root.absolutePath)
+            return paths.sumOf { path ->
+                val size = fixed + escaped(path.substringBeforeLast('/', ""))
+                if (size > MAX_TICKET_BYTES) {
+                    throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Molt staging ticket exceeds limit")
+                }
+                LowSpaceZipEngine.blockBytes(size, unit)
+            }
+        }
+
         private const val MAX_TICKET_BYTES = 64 * 1024
         private const val MAX_RECORDS = LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS
         private val FIELDS = setOf("version", "id", "archive", "sourceId", "root", "generation",

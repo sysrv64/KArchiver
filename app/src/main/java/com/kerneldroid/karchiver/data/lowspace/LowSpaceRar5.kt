@@ -191,7 +191,7 @@ internal object LowSpaceRar5 {
                     if (present and 1 != 0) {
                         val raw = field.take(field.small())
                         val end = raw.indexOf(0).let { if (it < 0) raw.size else it }
-                        try { raw.decodeToString(endIndex = end, throwOnInvalidSequence = true) }
+                        try { raw.decodeToString(endIndex = end, throwOnInvalidSequence = true).let {} }
                         catch (_: java.nio.charset.CharacterCodingException) { invalid() }
                     }
                     if (present and 2 != 0) field.take(if (present and 12 == 4) 4 else 8)
@@ -559,7 +559,7 @@ internal object LowSpaceRar5 {
                 val payload = LowSpaceZipFormat.readBytes(source, data, packed.toInt())
                 if (CRC32().apply { update(payload) }.value != checksum) invalid()
                 if (isComment) {
-                    try { payload.decodeToString(throwOnInvalidSequence = true) }
+                    try { payload.decodeToString(throwOnInvalidSequence = true).let {} }
                     catch (_: java.nio.charset.CharacterCodingException) { invalid() }
                     commentEnd = end
                 } else if (!payload.decodeToString().startsWith("rars/")) invalid()

@@ -59,7 +59,7 @@ internal inline fun <T> withArchiveInputSlot(cache: File, fileName: String, bloc
     return try {
         block(File(dir, fileName))
     } finally {
-        runCatching { deleteSingle(dir) }
+        bestEffort { deleteSingle(dir) }
     }
 }
 
@@ -67,7 +67,7 @@ internal inline fun <T> withArchiveInputSlot(cache: File, fileName: String, bloc
 internal suspend fun stageElevatedArchiveInput(engine: ElevatedFS, archive: File, destination: File): Boolean {
     if (engine !== RootEngine) return engine.copyInto(archive, destination)
     val parent = destination.parentFile ?: return false
-    val budget = (parent.usableSpace - 16L * 1024L * 1024L).coerceAtLeast(0L)
+    val budget = (availableStorageBytes(parent) - 16L * 1024L * 1024L).coerceAtLeast(0L)
     // An unsafe/oversized source is a final rejection, not permission to
     // retry the same input via the general root copy path.
     return engine.stageFileForAppRead(archive, destination, budget)

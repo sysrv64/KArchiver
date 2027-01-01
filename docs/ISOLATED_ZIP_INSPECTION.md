@@ -61,17 +61,40 @@ recovery repeat their own checks.
 The app discovers siblings by basename and orders the set before dispatch.
 Explicit split names may be opened from a middle part. Classic anchors use
 first-part probes. The set must be contiguous, with unique part numbers and
-distinct regular files. At most 128 inputs cross Binder. Local names and
+distinct regular files. At most 192 inputs cross Binder. Local names and
 pinned descriptor identities are checked again after processing. A storage
 provider must expose the needed sibling listing and seekable descriptors.
 Root-only staging of multiple parts is unsupported.
 
-ZIP and 7z use positional reads over a concatenated byte stream, including
-raw splits named `.zip.001`, `.z01` through the final `.zip`, and `.7z.001`.
-This does not implement PKZIP multi-disk offset translation. RAR keeps
-separate volume readers for `.partNN.rar` and `.rar` with `.r00` companions.
-Each decoder shares one physical read budget across all parts and cursors.
-Neither editing a split set nor editing RAR is supported.
+Raw ZIP and 7z splits use positional reads across a concatenated stream.
+Conventional PKZIP sets with a split marker (`.z01` through `.zip`) can
+store offsets relative to individual disks. The worker validates the last
+disk, ZIP64 locator, central records, entry counts and disk-relative local
+offsets. It creates a bounded single-disk directory in memory, sharing the
+original payload descriptors. Each central record must fit one disk. A
+directory may span several disks. ZIP64 extensible end sectors are refused.
+The usual strict ZIP verifier still checks the resulting view. Only the
+specific one-record discrepancy in the last-disk count produced by Unix
+Info-ZIP 3.0 is accepted when its directory spans disks and the total matches.
+
+RAR keeps separate readers for `.partNN.rar` and `.rar` with `.r00`
+companions. All cursors and parts share the read budget. Editing a split set
+or RAR is unsupported. A single replacement cannot commit several files
+atomically.
+
+### Molt and conventional ZIP sets
+
+Molt independently locks and validates the source set. It accepts up to 192
+parts and a 512 KiB central directory including the footer and comment.
+The physical replacement must fit the last disk without growing any part.
+When the directory spans disks, Molt computes how many entries must be
+published before that first cut can fit. Ordinary batches remain capped at
+64. The mandatory group can grow to 4,096 entries, subject to a 1.5 MiB
+output-proof budget, a 4 MiB journal state limit and actual free space.
+The estimate includes staging markers and credits no reclaimed bytes before
+the whole group is durable. Pause can therefore take longer during the
+first publication. Recovery revalidates volume identities, output proofs
+and before/after windows. Completed sets keep a valid empty remainder.
 
 ## Extraction and editing
 

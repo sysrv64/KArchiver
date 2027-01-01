@@ -1472,7 +1472,7 @@ class LowSpaceSevenZTest {
         // individual physical rows; each projected slice starts substream 0.
         // A compressed/encrypted shared dictionary keeps its real ordinals.
         assertEquals(3, parsed.entries.size)
-        assertTrue(parsed.entries.all { it.substream == 0 && it.sevenZ?.direct == true && it.sevenZ!!.sizes.isEmpty() })
+        assertTrue(parsed.entries.all { it.substream == 0 && it.sevenZ?.direct == true && it.sevenZ.sizes.isEmpty() })
         assertEquals(listOf(32L, 133L, 242L), parsed.entries.map { it.memberStartOffset })
         parsed.entries.forEachIndexed { i, entry -> assertEquals(listOf(entries[i].crc32), entry.sevenZ!!.packedCrcs) }
         val dest = tmp.newFolder().canonicalFile

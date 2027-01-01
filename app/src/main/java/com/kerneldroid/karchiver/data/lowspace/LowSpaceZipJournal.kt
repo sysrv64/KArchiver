@@ -266,6 +266,12 @@ internal class LowSpaceZipJournal(private val dir: File) {
 
     private data class EncodedState(val bytes: ByteArray, val generation: String)
 
+    private fun requireStateSize(props: Properties, bytes: Int) {
+        val classic = props.containsKey("classic.count") && props.getProperty("format") == LowSpaceFormatKind.ZIP.name
+        val limit = if (classic) MAX_STATE_BYTES else 2 * 1024 * 1024
+        if (bytes > limit) throw corrupt("oversized state")
+    }
+
     private fun encodeState(props: Properties): EncodedState {
         val body = ByteArrayOutputStream().apply { props.store(this, "KArchiver low-space archive") }.toByteArray()
         val generation = sha256Hex(body)
@@ -274,7 +280,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
             write('\n'.code)
             write(body)
         }.toByteArray()
-        if (payload.size > MAX_STATE_BYTES) throw corrupt("oversized state")
+        requireStateSize(props, payload.size)
         return EncodedState(payload, generation)
     }
 
@@ -381,6 +387,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         val body = bytes.copyOfRange(65, bytes.size)
         if (sha256Hex(body) != expectedHash) throw corrupt("journal checksum")
         val props = Properties().apply { load(ByteArrayInputStream(body)) }
+        requireStateSize(props, bytes.size)
         val wireVersion = props.getProperty("version")
         val checkpoint = wireVersion == "6" || wireVersion == "7"
         if ((wireVersion == "7") != props.containsKey("mappedOutput")) throw corrupt("mapped output version")
@@ -1231,7 +1238,9 @@ internal class LowSpaceZipJournal(private val dir: File) {
     }
 
     companion object {
-        private const val MAX_STATE_BYTES = 2 * 1024 * 1024
+        // Two 512 KiB physical ZIP windows expand to ~1.34 MiB in Base64.
+        // The logical before/after windows stay in separate checksummed files.
+        private const val MAX_STATE_BYTES = 4 * 1024 * 1024
         // Maximum ZIP central directory plus opaque 16-bit archive comment,
         // classic/ZIP64 end records and a small framing allowance.
         private const val MAX_PATCH_BYTES = 128 * 1024 * 1024 + 65535 + 1024
@@ -1243,12 +1252,26 @@ internal class LowSpaceZipJournal(private val dir: File) {
         private const val ATOMIC_OUTPUT_BUDGET = 1536 * 1024L
 
         /** Upper bound on Properties.store() escaped path bytes, plus record keys,
-         * sizes and SHA-256 values. Leaves 512 KiB for other journal metadata.
+         * sizes and SHA-256 values. Reserve the rest for the physical volume proofs.
          * Call at format planning time for an atomic group, before creating outputs.
          */
         fun requireAtomicOutputBudget(paths: Sequence<String>) {
             val budget = AtomicOutputBudget()
             paths.forEach(budget::add)
+        }
+
+        /** Reject before staging. Paths can expand to six bytes per UTF-16 code
+         * unit in Properties.store. Allow for the two Base64 windows, per-volume
+         * identifiers, lengths, digests and keys, plus the job and generation.
+         * The independent output budget also bounds the retained proof map.
+         */
+        fun requireClassicBudget(parts: List<File>, identity: String, destination: File, trailer: Int) {
+            val windows = 8L * ((trailer + 2) / 3) + 4
+            val paths = parts.sumOf { 6L * it.path.length + 384L }
+            val job = 64L * 1024 + 6L * (parts.last().path.length + destination.absolutePath.length + identity.length)
+            if (windows + paths + job + ATOMIC_OUTPUT_BUDGET > MAX_STATE_BYTES) {
+                throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Classic ZIP exceeds journal metadata budget")
+            }
         }
 
         private const val BACKUP_STAGING_PREFIX = ".molt-backup-"

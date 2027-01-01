@@ -515,11 +515,10 @@ pub fn scan_isolated_set(
     {
         return Err(ArchiveError::limit("Sift isolated request/result size"));
     }
-    let (file, format, _) = crate::backend::inspection::prepare_set(
+    let (file, format) = crate::backend::inspection::prepare_sift(
         fds,
         name_hint,
-        &[],
-        crate::backend::inspection::MAX_SIFT_READ_BYTES,
+        (MAX_ENTRIES, zip_scan::CD_LIMIT),
     )?;
     let report = file.run(|file| {
         scan_report(

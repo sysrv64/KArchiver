@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.os.Build
 import android.system.Os
 import android.system.OsConstants
@@ -71,7 +72,7 @@ private class HostDirectSource(
         try {
             if (!verifyNamedSource()) refuseSource()
         } catch (e: Throwable) {
-            runCatching { channel.close() }
+            bestEffort { channel.close() }
             throw e
         }
     }

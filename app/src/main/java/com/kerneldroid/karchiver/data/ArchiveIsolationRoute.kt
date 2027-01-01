@@ -1,6 +1,6 @@
 package com.kerneldroid.karchiver.data
 
-import android.annotation.TargetApi
+import androidx.annotation.RequiresApi
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
@@ -54,7 +54,7 @@ private fun unsupportedSplit(): Nothing =
 /** Only acquisition failures can select another already-authorized storage route.
  * No parser, password, resource-limit, worker-death or source-change exception
  * may fall through to an in-process parser or a second broker. */
-@TargetApi(29)
+@RequiresApi(29)
 internal suspend fun FileSystemRepository.inspectArchiveThroughAuthorizedRoute(
     archive: File,
     password: CharArray?,
@@ -66,7 +66,7 @@ internal suspend fun FileSystemRepository.inspectArchiveThroughAuthorizedRoute(
 
 /** A read operation receives only an already-authorized regular descriptor.
  * Storage and parser lifetimes remain independent. */
-@TargetApi(29)
+@RequiresApi(29)
 internal suspend fun FileSystemRepository.readArchiveMemberIsolated(
     archive: File,
     entryName: String,
@@ -81,7 +81,7 @@ internal suspend fun FileSystemRepository.readArchiveMemberIsolated(
     }
 }
 
-@TargetApi(29)
+@RequiresApi(29)
 internal suspend fun FileSystemRepository.verifyArchiveIsolated(
     archive: File,
     password: CharArray?,
@@ -97,7 +97,7 @@ internal suspend fun FileSystemRepository.verifyArchiveIsolated(
 /** Private handoff is a read operation. The app chooses the requested output
  * name and publishes only bytes from a bounded member response. The isolated
  * worker never sees a destination pathname or writable descriptor. */
-@TargetApi(29)
+@RequiresApi(29)
 internal suspend fun FileSystemRepository.stageArchiveMembersIsolated(
     archive: File,
     members: List<IsolatedHandoffMember>,
@@ -148,7 +148,7 @@ internal suspend fun FileSystemRepository.stageArchiveMembersIsolated(
 /** A whole Sift query pins one source across its optional metadata and content
  * passes. Search never stages root-only files: preserve its FD-only access
  * contract and avoid multiplying disk use during a directory search. */
-@TargetApi(29)
+@RequiresApi(29)
 internal suspend fun <T> FileSystemRepository.withIsolatedSiftSource(
     archive: File,
     elevated: ElevatedFS?,
@@ -161,7 +161,7 @@ internal suspend fun <T> FileSystemRepository.withIsolatedSiftSource(
 
 private const val MAX_READ_STAGE_BYTES = 4L * 1024 * 1024 * 1024
 
-@TargetApi(29)
+@RequiresApi(29)
 internal suspend fun <T> FileSystemRepository.withAuthorizedIsolatedArchive(
     archive: File,
     elevated: ElevatedFS?,
@@ -175,6 +175,7 @@ internal suspend fun <T> FileSystemRepository.withAuthorizedIsolatedArchive(
 
 /** Hold the complete set through all passes, including a multi-member handoff.
  * Recheck both pinned identities and local names before returning any result. */
+@RequiresApi(29)
 internal suspend fun <T> FileSystemRepository.withIsolatedInputs(
     archive: File,
     elevated: ElevatedFS?,
@@ -248,12 +249,13 @@ internal suspend fun <T> FileSystemRepository.withIsolatedInputs(
     }
 }
 
+@RequiresApi(29)
 internal fun checkedSource(fd: ParcelFileDescriptor): StructStat =
     ZipInspectionDescriptor.readOnlyRegular(fd) ?: throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
 
 internal fun changedSource(): Nothing = throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
 
-@TargetApi(29)
+@RequiresApi(29)
 private suspend fun <T> FileSystemRepository.withAuthorizedSingle(
     archive: File,
     elevated: ElevatedFS?,
@@ -262,7 +264,6 @@ private suspend fun <T> FileSystemRepository.withAuthorizedSingle(
     allowRootStage: Boolean = true,
     operation: suspend (ParcelFileDescriptor) -> T,
 ): T {
-    check(Build.VERSION.SDK_INT >= 29)
     if (IsolatedArchiveSourcePolicy.explicitSplit(archive.name)) unsupportedSplit()
 
     suspend fun inspect(pfd: ParcelFileDescriptor): T = pfd.use {
@@ -331,7 +332,7 @@ private suspend fun <T> FileSystemRepository.withAuthorizedSingle(
             // Respect the existing private staging route and its free-space
             // reserve, with a stricter cap for member reading/verification.
             val parent = staged.parentFile ?: throw IOException("Private staging directory unavailable")
-            val available = (parent.usableSpace - 16L * 1024L * 1024L).coerceAtLeast(0L)
+            val available = (availableStorageBytes(parent) - 16L * 1024L * 1024L).coerceAtLeast(0L)
             RootEngine.stageFileForAppRead(archive, staged, minOf(available, maxStageBytes))
         }
         if (!copied) throw IOException("Cannot stage archive through its authorized storage route")
@@ -354,7 +355,7 @@ private fun kotlin.coroutines.CoroutineContext.ensureActiveOrClose(pfd: ParcelFi
 private fun sameInspectionSource(a: StructStat, b: StructStat): Boolean =
     a.st_dev == b.st_dev && a.st_ino == b.st_ino
 
-@TargetApi(29)
+@RequiresApi(29)
 internal fun openLocalInspectionSource(file: File): ParcelFileDescriptor? {
     val named = try {
         Os.lstat(file.absolutePath)

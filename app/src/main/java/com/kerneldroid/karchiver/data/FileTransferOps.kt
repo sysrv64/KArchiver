@@ -121,7 +121,7 @@ private fun copyTreeToPart(
             checkTransferActive(isCancelled)
             val attrs = dirAttrs.removeLast()
             checkSourceUnchanged(dir, attrs)
-            runCatching { Files.setLastModifiedTime(output(dir), attrs.lastModifiedTime()) }
+            bestEffort { Files.setLastModifiedTime(output(dir), attrs.lastModifiedTime()) }
             return FileVisitResult.CONTINUE
         }
 
@@ -142,7 +142,7 @@ private fun copyTreeToPart(
             checkTransferActive(isCancelled)
             checkSourceUnchanged(path, attrs)
             // Timestamp support varies across Android volumes.
-            runCatching { Files.setLastModifiedTime(out, attrs.lastModifiedTime()) }
+            bestEffort { Files.setLastModifiedTime(out, attrs.lastModifiedTime()) }
             return FileVisitResult.CONTINUE
         }
     })
@@ -339,7 +339,7 @@ internal fun stagePfd(
         }
         out
     } catch (e: Exception) {
-        if (created) runCatching { out.delete() }
+        if (created) bestEffort { out.delete() }
         e.rethrowIfTransferAborted()
         null
     } finally {
@@ -475,7 +475,7 @@ internal suspend fun FileSystemRepository.trySafSourceCopyOrMove(
                 )
             } finally {
                 if (effective != item.source) {
-                    runCatching { deleteSingle(effective) }
+                    bestEffort { deleteSingle(effective) }
                 }
             }
             copiedSources.add(item.source)
@@ -494,7 +494,7 @@ internal suspend fun FileSystemRepository.trySafSourceCopyOrMove(
         e.rethrowIfTransferAborted()
         false
     } finally {
-        runCatching { deleteSingle(stageRoot) }
+        bestEffort { deleteSingle(stageRoot) }
     }
 }
 

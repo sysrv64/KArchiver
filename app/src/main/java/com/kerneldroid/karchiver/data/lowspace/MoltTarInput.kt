@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.bestEffort
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -83,7 +84,7 @@ internal class MoltTarInput private constructor(
                 // compressed descriptor, even if the caller is interrupted.
                 interrupted = true
                 stopped.set(true)
-                runCatching { input.close() }
+                bestEffort { input.close() }
             }
         }
         if (interrupted) Thread.currentThread().interrupt()

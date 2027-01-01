@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.bestEffort
 import java.io.File
 
 /** Distinct, authenticated raw and disk-relative source vectors. */
@@ -65,7 +66,7 @@ internal data class MoltVolumeIdentity(
                 owned.map { it.length } != lengths) refuseSource()
             return lengths
         } finally {
-            owned.asReversed().forEach { runCatching { it.close() } }
+            owned.asReversed().forEach { bestEffort { it.close() } }
         }
     }
 

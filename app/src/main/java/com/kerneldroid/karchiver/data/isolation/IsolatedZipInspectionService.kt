@@ -1,6 +1,8 @@
 package com.kerneldroid.karchiver.data.isolation
 
-import android.annotation.TargetApi
+import com.kerneldroid.karchiver.data.bestEffort
+import androidx.annotation.ChecksSdkIntAtLeast
+import androidx.annotation.RequiresApi
 import android.app.Service
 import android.content.Intent
 import android.os.Binder
@@ -24,6 +26,7 @@ class IsolatedZipInspectionService : Service() {
         Thread(task, "archive-inspection-deadline").apply { isDaemon = true }
     }
 
+    @ChecksSdkIntAtLeast(api = 29)
     private fun isolated(): Boolean = Build.VERSION.SDK_INT >= 29 && Process.isIsolated()
 
     private fun ownerCalling(): Boolean = isolated() && Binder.getCallingUid() == applicationInfo.uid
@@ -37,7 +40,7 @@ class IsolatedZipInspectionService : Service() {
 
     private fun now(): Long = SystemClock.elapsedRealtime()
 
-    @TargetApi(29)
+    @RequiresApi(29)
     private val endpoint = object : IIsolatedZipInspection.Stub() {
         override fun inspect(
             inputs: Array<out ParcelFileDescriptor?>?,
@@ -50,8 +53,8 @@ class IsolatedZipInspectionService : Service() {
             callback: IArchiveInspectionCallback?
         ) {
             fun release() {
-                inputs?.forEach { runCatching { it?.close() } }
-                runCatching { scratch?.close() }
+                inputs?.forEach { bestEffort { it?.close() } }
+                bestEffort { scratch?.close() }
                 password?.fill(0)
             }
             if (!ownerCalling() || !lifetime.admit(now())) {
@@ -107,7 +110,7 @@ class IsolatedZipInspectionService : Service() {
         }
     }
 
-    @TargetApi(29)
+    @RequiresApi(29)
     private fun runInspection(
         inputs: List<ParcelFileDescriptor>,
         scratch: ParcelFileDescriptor?,
@@ -163,7 +166,7 @@ class IsolatedZipInspectionService : Service() {
         }
     }
 
-    @TargetApi(29)
+    @RequiresApi(29)
     private fun reply(callback: IArchiveInspectionCallback, result: Int, memory: SharedMemory? = null) {
         // Exactly one terminal reply, including failure. IPC exceptions cannot
         // cause a second response or extend the parser's lifetime.
@@ -175,7 +178,7 @@ class IsolatedZipInspectionService : Service() {
         }
     }
 
-    @TargetApi(29)
+    @RequiresApi(29)
     private fun sendFailure(callback: IArchiveInspectionCallback) {
         reply(callback, ArchiveInspectionStatus.FAILED.code)
     }

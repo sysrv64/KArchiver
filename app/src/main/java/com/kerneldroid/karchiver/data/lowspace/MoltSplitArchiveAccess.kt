@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.bestEffort
 import android.os.Build
 import android.system.Os
 import android.system.OsConstants
@@ -352,7 +353,7 @@ internal class MoltSplitArchiveAccess private constructor(
     }
 
     companion object {
-        const val MAX_PARTS = 128
+        const val MAX_PARTS = 192
         private const val MAX_DIRECTORY_ENTRIES = 250_000
         private val rawPattern = Regex("(?i)^(.+\\.(zip|7z)\\.)([0-9]+)$")
         private val rarPattern = Regex("(?i)^(.+\\.part)([0-9]+)(\\.rar)$")
@@ -597,7 +598,7 @@ internal class MoltSplitArchiveAccess private constructor(
                     if (expectedLengths != null && live != expectedLengths) refuseSource()
                 }
             } catch (e: Throwable) {
-                for (part in opened.asReversed()) runCatching { part.close() }
+                for (part in opened.asReversed()) bestEffort { part.close() }
                 throw e
             }
         }

@@ -237,7 +237,7 @@ internal suspend fun FileSystemRepository.compressImpl(
         Result.failure(e)
     } finally {
         for (dir in stagingDirs) {
-            runCatching { deleteSingle(dir) }
+            bestEffort { deleteSingle(dir) }
         }
     }
 }
@@ -506,7 +506,7 @@ private suspend fun FileSystemRepository.extractElevated(
                                 normalExtract(staged, effectiveDest, password, onlyNames, taskId, relaxLimits, passwordChars)
                                 extractedViaFd = true
                             } finally {
-                                runCatching { staged.delete() }
+                                bestEffort { staged.delete() }
                             }
                         }
                     }
@@ -524,7 +524,7 @@ private suspend fun FileSystemRepository.extractElevated(
                 try {
                     normalExtract(staged, effectiveDest, password, onlyNames, taskId, relaxLimits, passwordChars)
                 } finally {
-                    runCatching { staged.delete() }
+                    bestEffort { staged.delete() }
                 }
             }
         }
@@ -553,8 +553,8 @@ private suspend fun FileSystemRepository.extractElevated(
     } catch (e: Exception) {
         return Result.failure(e)
     } finally {
-        runCatching { stagedIn?.let { deleteSingle(it) } }
-        runCatching { stagedOut?.let { deleteSingle(it) } }
+        bestEffort { stagedIn?.let { deleteSingle(it) } }
+        bestEffort { stagedOut?.let { deleteSingle(it) } }
     }
 }
 

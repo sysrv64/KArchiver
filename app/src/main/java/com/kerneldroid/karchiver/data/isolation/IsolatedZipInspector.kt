@@ -1,6 +1,7 @@
 package com.kerneldroid.karchiver.data.isolation
 
-import android.annotation.TargetApi
+import com.kerneldroid.karchiver.data.bestEffort
+import androidx.annotation.RequiresApi
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -238,7 +239,7 @@ internal object IsolatedZipInspector {
         }
     }
 
-    @TargetApi(29)
+    @RequiresApi(29)
     private suspend fun requestSnapshot(
         context: Context,
         inputs: List<ParcelFileDescriptor>,
@@ -272,7 +273,7 @@ internal object IsolatedZipInspector {
                 if (uid <= 0 || uid == Process.myUid() ||
                     (Build.VERSION.SDK_INT >= 34 && !Process.isIsolatedUid(uid))
                 ) {
-                    runCatching { memory?.close() }
+                    bestEffort { memory?.close() }
                     return
                 }
                 var claimed = false
@@ -323,7 +324,7 @@ internal object IsolatedZipInspector {
                 } finally {
                     try {
                         copying?.fill(0)
-                        runCatching { memory?.close() }
+                        bestEffort { memory?.close() }
                     } finally {
                         if (claimed) exchange.copyFence.finishCopy()
                     }
@@ -392,8 +393,8 @@ internal object IsolatedZipInspector {
             exchange.close()
             // The one-way cancel asks even a successful one-shot worker to retire.
             // Neither this send nor unbinding substitutes for a death observation.
-            runCatching { endpoint?.cancel() }
-            if (bindingAttempted) runCatching { context.unbindService(connection) }
+            bestEffort { endpoint?.cancel() }
+            if (bindingAttempted) bestEffort { context.unbindService(connection) }
         }
     }
 }
