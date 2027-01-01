@@ -235,7 +235,7 @@ private class SiftNativeSource(private val repo: FileSystemRepository) : SiftSou
                         override val strictReply = true
                         override suspend fun scan(
                             file: File, readable: Boolean, elevated: ElevatedFS?, request: String
-                        ): String = IsolatedZipInspector.siftDescriptor(descriptor, file.name, request)
+                        ): String = IsolatedZipInspector.siftDescriptor(descriptor.first(), file.name, request, descriptor.drop(1))
                     }
                     block(scoped)
                 }

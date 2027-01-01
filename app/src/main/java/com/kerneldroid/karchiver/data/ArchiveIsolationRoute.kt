@@ -7,6 +7,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
+import androidx.annotation.ChecksSdkIntAtLeast
 import com.kerneldroid.karchiver.BuildConfig
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.RootEngine
@@ -26,15 +27,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+@ChecksSdkIntAtLeast(api = 29)
 internal fun isolatedArchiveInspectionEnabled(): Boolean =
     BuildConfig.ISOLATED_ZIP_INSPECTION && Build.VERSION.SDK_INT >= 29
-
-/** A worker result is advisory, not authorization to overwrite output or cut
- * an archive. Existing operation-owned validation stays in the transaction. */
-internal enum class ArchiveInspectionPurpose {
-    DISPLAY, EXTRACTION_CONFLICT;
-    fun useIsolation(enabled: Boolean): Boolean = enabled && this == DISPLAY
-}
 
 /** Some formats resolve several physical files in the normal dispatcher.
  * A one-descriptor request must never report a partial catalog as complete. */
@@ -66,7 +61,7 @@ internal suspend fun FileSystemRepository.inspectArchiveThroughAuthorizedRoute(
     elevated: ElevatedFS?,
     elevationMode: String,
 ): PreviewListing = withAuthorizedIsolatedArchive(archive, elevated, elevationMode) { descriptor ->
-    IsolatedZipInspector.inspectDescriptor(descriptor, archive.name, password)
+    IsolatedZipInspector.inspectDescriptor(descriptor.first(), archive.name, password, descriptor.drop(1))
 }
 
 /** A read operation receives only an already-authorized regular descriptor.
@@ -82,7 +77,7 @@ internal suspend fun FileSystemRepository.readArchiveMemberIsolated(
 ): ByteArray = withContext(Dispatchers.IO) {
     check(isolatedArchiveInspectionEnabled())
     withAuthorizedIsolatedArchive(archive, elevated, elevationMode, MAX_READ_STAGE_BYTES) { descriptor ->
-        IsolatedZipInspector.readEntryDescriptor(descriptor, archive.name, entryName, maxBytes, password)
+        IsolatedZipInspector.readEntryDescriptor(descriptor.first(), archive.name, entryName, maxBytes, password, descriptor.drop(1))
     }
 }
 
@@ -94,8 +89,8 @@ internal suspend fun FileSystemRepository.verifyArchiveIsolated(
     elevationMode: String,
 ): TestReport {
     check(isolatedArchiveInspectionEnabled())
-    return withAuthorizedIsolatedArchive(archive, elevated, elevationMode, MAX_READ_STAGE_BYTES) { descriptor ->
-        parseIsolatedTestReport(IsolatedZipInspector.verifyDescriptor(descriptor, archive.name, password))
+    return withAuthorizedIsolatedArchive(archive, elevated, elevationMode, ArchiveInspectionPolicy.MAX_TRANSACTION_BYTES) { descriptor ->
+        parseIsolatedTestReport(IsolatedZipInspector.verifyDescriptor(descriptor.first(), archive.name, password, descriptor.drop(1)))
     }
 }
 
@@ -119,14 +114,12 @@ internal suspend fun FileSystemRepository.stageArchiveMembersIsolated(
     try {
         withTimeoutOrNull(90_000L) {
             withAuthorizedIsolatedArchive(archive, elevated, elevationMode, MAX_READ_STAGE_BYTES) { descriptor ->
-                val before = ZipInspectionDescriptor.readOnlyRegular(descriptor)
-                    ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
                 var remaining = MAX_ISOLATED_HANDOFF_BYTES
                 for (member in members) {
                     currentCoroutineContext().ensureActive()
                     val bytes = IsolatedZipInspector.readEntryDescriptor(
-                        descriptor, archive.name, member.archiveName,
-                        minOf(remaining, ArchiveInspectionPolicy.MAX_RESULT_BYTES.toLong()), password
+                        descriptor.first(), archive.name, member.archiveName,
+                        minOf(remaining, ArchiveInspectionPolicy.MAX_RESULT_BYTES.toLong()), password, descriptor.drop(1)
                     )
                     try {
                         currentCoroutineContext().ensureActive()
@@ -138,10 +131,6 @@ internal suspend fun FileSystemRepository.stageArchiveMembersIsolated(
                     } finally {
                         bytes.fill(0)
                     }
-                }
-                val after = ZipInspectionDescriptor.readOnlyRegular(descriptor)
-                if (after == null || !ZipInspectionDescriptor.unchanged(before, after)) {
-                    throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
                 }
             }
             true
@@ -164,26 +153,108 @@ internal suspend fun <T> FileSystemRepository.withIsolatedSiftSource(
     archive: File,
     elevated: ElevatedFS?,
     elevationMode: String,
-    block: suspend (ParcelFileDescriptor) -> T
+    block: suspend (List<ParcelFileDescriptor>) -> T
 ): T = withContext(Dispatchers.IO) {
     check(isolatedArchiveInspectionEnabled())
-    withAuthorizedIsolatedArchive(archive, elevated, elevationMode, allowRootStage = false) { descriptor ->
-        val before = ZipInspectionDescriptor.readOnlyRegular(descriptor)
-            ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
-        val result = block(descriptor)
-        currentCoroutineContext().ensureActive()
-        val after = ZipInspectionDescriptor.readOnlyRegular(descriptor)
-        if (after == null || !ZipInspectionDescriptor.unchanged(before, after)) {
-            throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+    withAuthorizedIsolatedArchive(archive, elevated, elevationMode, allowRootStage = false, operation = block)
+}
+
+private const val MAX_READ_STAGE_BYTES = 4L * 1024 * 1024 * 1024
+
+@TargetApi(29)
+internal suspend fun <T> FileSystemRepository.withAuthorizedIsolatedArchive(
+    archive: File,
+    elevated: ElevatedFS?,
+    elevationMode: String,
+    maxStageBytes: Long = Long.MAX_VALUE,
+    allowRootStage: Boolean = true,
+    operation: suspend (List<ParcelFileDescriptor>) -> T,
+): T = withIsolatedInputs(archive, elevated, elevationMode, maxStageBytes, allowRootStage) { inputs, _ ->
+    operation(inputs)
+}
+
+/** Hold the complete set through all passes, including a multi-member handoff.
+ * Recheck both pinned identities and local names before returning any result. */
+internal suspend fun <T> FileSystemRepository.withIsolatedInputs(
+    archive: File,
+    elevated: ElevatedFS?,
+    elevationMode: String,
+    maxStageBytes: Long,
+    allowRootStage: Boolean = true,
+    operation: suspend (List<ParcelFileDescriptor>, List<File>) -> T,
+): T {
+    check(isolatedArchiveInspectionEnabled())
+    val split = IsolatedArchiveSourcePolicy.explicitSplit(archive.name)
+    val parent = archive.absoluteFile.parentFile ?: unsupportedSplit()
+    val saf = useSafFirst(archive) || (!archive.canRead() && safAutoFallback && safBridge?.hasGrantFor(archive, safVolumes) == true)
+    val local = !saf && archive.canRead()
+    val probes = IsolatedVolumes.probes(archive.name)
+    val files = when {
+        local -> IsolatedVolumes.local(archive)
+        !split && (probes.isEmpty() || (!saf && elevated == null)) -> listOf(archive)
+        else -> {
+            val names = if (saf) safBridge?.itemsFor(parent, safVolumes)?.map { it.name }
+                else {
+                    if (elevated == null || !canUseElevatedForPath(archive.absolutePath, false)) unsupportedSplit()
+                    requireCaps(archive, elevationMode, elevatedUidFor(elevated))
+                    elevated.listFiles(parent)?.map { it.name }
+                }
+            currentCoroutineContext().ensureActive()
+            if (!split && names?.any { name -> probes.any { name.equals(it, true) } } != true) {
+                listOf(archive)
+            } else {
+                val context = currentCoroutineContext()
+                val siblings = names?.asSequence()?.onEach { context.ensureActive() } ?: unsupportedSplit()
+                IsolatedVolumes.resolve(archive.name, siblings).map { File(parent, it) }
+            }
         }
-        result
+    }
+    if (files.size == 1) {
+        return withAuthorizedSingle(archive, elevated, elevationMode, maxStageBytes, allowRootStage) { fd ->
+            val before = checkedSource(fd)
+            val result = operation(listOf(fd), files)
+            if (!ZipInspectionDescriptor.unchanged(before, checkedSource(fd))) changedSource()
+            result
+        }
+    }
+    val inputs = ArrayList<ParcelFileDescriptor>()
+    try {
+        for (file in files) {
+            currentCoroutineContext().ensureActive()
+            val fd = when {
+                local -> openLocalInspectionSource(file)
+                saf -> safBridge?.openReadFdFor(file, safVolumes)
+                else -> {
+                    val engine = elevated ?: unsupportedSplit()
+                    if (!canUseElevatedForPath(file.absolutePath, false)) unsupportedSplit()
+                    requireCaps(file, elevationMode, elevatedUidFor(engine))
+                    engine.openReadFd(file.absolutePath)
+                }
+            } ?: unsupportedSplit()
+            inputs.add(fd)
+        }
+        val before = inputs.map(::checkedSource)
+        if (before.map { it.st_dev to it.st_ino }.toSet().size != files.size) changedSource()
+        val result = operation(inputs, files)
+        currentCoroutineContext().ensureActive()
+        inputs.forEachIndexed { i, fd ->
+            if (!ZipInspectionDescriptor.unchanged(before[i], checkedSource(fd)) ||
+                (local && !ZipInspectionDescriptor.unchanged(before[i], Os.lstat(files[i].absolutePath)))) changedSource()
+        }
+        if (local && IsolatedVolumes.local(archive) != files) changedSource()
+        return result
+    } finally {
+        inputs.forEach(::closeQuietly)
     }
 }
 
-private const val MAX_READ_STAGE_BYTES = 512L * 1024L * 1024L
+internal fun checkedSource(fd: ParcelFileDescriptor): StructStat =
+    ZipInspectionDescriptor.readOnlyRegular(fd) ?: throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
+
+internal fun changedSource(): Nothing = throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
 
 @TargetApi(29)
-private suspend fun <T> FileSystemRepository.withAuthorizedIsolatedArchive(
+private suspend fun <T> FileSystemRepository.withAuthorizedSingle(
     archive: File,
     elevated: ElevatedFS?,
     elevationMode: String,
@@ -220,7 +291,7 @@ private suspend fun <T> FileSystemRepository.withAuthorizedIsolatedArchive(
         pfd.use {
             // Fixed companion probes avoid scanning huge directories in the
             // UI path. The worker independently validates single-volume ZIP.
-            rejectKnownClassicCompanions(archive)
+            if (IsolatedVolumes.local(archive).size != 1) changedSource()
             val result = operation(pfd)
             currentCoroutineContext().ensureActive()
             // A result from the pinned FD must not be displayed against a
@@ -229,7 +300,8 @@ private suspend fun <T> FileSystemRepository.withAuthorizedIsolatedArchive(
                 throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
             }
             val opened = Os.fstat(pfd.fileDescriptor)
-            if (!OsConstants.S_ISREG(named.st_mode) || !sameInspectionSource(named, opened)) {
+            if (!OsConstants.S_ISREG(named.st_mode) || !sameInspectionSource(named, opened) ||
+                IsolatedVolumes.local(archive).size != 1) {
                 throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
             }
             return result
@@ -283,7 +355,7 @@ private fun sameInspectionSource(a: StructStat, b: StructStat): Boolean =
     a.st_dev == b.st_dev && a.st_ino == b.st_ino
 
 @TargetApi(29)
-private fun openLocalInspectionSource(file: File): ParcelFileDescriptor? {
+internal fun openLocalInspectionSource(file: File): ParcelFileDescriptor? {
     val named = try {
         Os.lstat(file.absolutePath)
     } catch (_: ErrnoException) {
@@ -311,18 +383,5 @@ private fun openLocalInspectionSource(file: File): ParcelFileDescriptor? {
         return ParcelFileDescriptor.dup(fd)
     } finally {
         Os.close(fd)
-    }
-}
-
-private suspend fun rejectKnownClassicCompanions(archive: File) {
-    val parent = archive.parentFile ?: return
-    // This bounded precheck only improves the error for a known first part.
-    // Missing/inaccessible names never enable a fallback. The native reader
-    // independently validates single-volume structure and refuses split data.
-    for (name in IsolatedArchiveSourcePolicy.classicFirstParts(archive.name)) {
-        currentCoroutineContext().ensureActive()
-        if (java.nio.file.Files.exists(File(parent, name).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            unsupportedSplit()
-        }
     }
 }

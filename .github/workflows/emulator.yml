@@ -131,7 +131,13 @@ jobs:
       - name: Build Rust .so for x86_64
         run: |
           cd rust
-          cargo ndk -t x86_64 --platform 26 -o ../app/src/main/jniLibs build --release --lib --locked
+          cargo ndk -t x86_64 --platform 26 -o ../app/src/main/jniLibs build --release --lib --locked --features isolated-zip-inspection
+          for lib in ../app/src/main/jniLibs/*/libkarchiver_rs.so; do
+            symbols=$(readelf --dyn-syms --wide "$lib")
+            for method in runArchiveWorker publishIsolatedExtraction; do
+              grep -F "Java_com_kerneldroid_karchiver_data_RustBridge_${method}" <<< "$symbols" >/dev/null
+            done
+          done
           ls -la ../app/src/main/jniLibs/x86_64/
 
       - name: Generate throwaway debug keystore

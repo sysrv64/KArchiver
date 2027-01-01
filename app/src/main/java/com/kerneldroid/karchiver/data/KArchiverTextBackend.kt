@@ -158,7 +158,11 @@ class KArchiverTextBackend internal constructor(
                     guardMoltTextSave(canonArchive) {
                         if (!RustBridge.isLoaded()) error("Native engine unavailable")
                         val taskId = KArchiverTaskIdAllocator.next()
-                        withWipedPasswordSource(null, passwordChars) { pwBytes ->
+                        if (isolatedArchiveInspectionEnabled()) {
+                            editArchiveIsolated(canonArchive, passwordChars, taskId,
+                                org.json.JSONObject().put("op", "update").put("name", source.entryPath),
+                                content = bytes)
+                        } else withWipedPasswordSource(null, passwordChars) { pwBytes ->
                             RustBridge.updateArchiveEntryBytes(
                                 taskId = taskId,
                                 archivePath = canonArchive.absolutePath,

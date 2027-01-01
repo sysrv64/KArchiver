@@ -2,11 +2,16 @@ package com.kerneldroid.karchiver.data.isolation
 
 /** Resource and protocol limits shared by the client and isolated worker. */
 internal object ArchiveInspectionPolicy {
-    const val MAX_ENTRIES = 16_384
+    const val MAX_ENTRIES = 65_536
+    const val MAX_SIFT_ENTRIES = 16_384
     const val MAX_RESULT_BYTES = 16 * 1024 * 1024
     const val MAX_NAME_BYTES = 65_535 * 3
     const val MAX_HINT_BYTES = 4_096
     const val MAX_PASSWORD_BYTES = 4_096
+    const val MAX_INPUTS = 128
+    const val MAX_TRANSACTION_BYTES = 64L * 1024 * 1024 * 1024
+    const val TRANSACTION_TIMEOUT_MS = 300_000L
+    const val TRANSACTION_ACTION = "com.kerneldroid.karchiver.ARCHIVE_TRANSACTION"
     const val TIMEOUT_MS = 30_000L
     const val MAX_INFLIGHT_REQUESTS = 2
 

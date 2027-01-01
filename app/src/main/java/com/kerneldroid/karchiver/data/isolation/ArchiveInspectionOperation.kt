@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 
-/** One descriptor, one archive operation, one bounded response. */
+/** One descriptor set, one archive operation, one bounded response. */
 internal class ArchiveInspectionOperation private constructor(
     val kind: Kind,
     val argument: String,
@@ -14,8 +14,14 @@ internal class ArchiveInspectionOperation private constructor(
         CATALOG(0),
         READ_ENTRY(1),
         VERIFY(2),
-        SIFT(3)
+        SIFT(3),
+        EXTRACT(4),
+        EDIT(5)
     }
+
+    val transaction get() = kind == Kind.EXTRACT || kind == Kind.EDIT
+    val longRunning get() = transaction || kind == Kind.VERIFY
+    val timeoutMs get() = if (longRunning) ArchiveInspectionPolicy.TRANSACTION_TIMEOUT_MS else ArchiveInspectionPolicy.TIMEOUT_MS
 
     /** Only READ_ENTRY carries an archive-internal member identifier. */
     val entryName: String get() = if (kind == Kind.READ_ENTRY) argument else ""
@@ -28,19 +34,21 @@ internal class ArchiveInspectionOperation private constructor(
      * applying the tighter actual output size at both ends of the IPC.
      */
     val mappingCapacity: Int get() = when (kind) {
-        Kind.CATALOG -> ArchiveInspectionPolicy.MAX_RESULT_BYTES
+        Kind.EDIT -> 256
+        Kind.CATALOG, Kind.EXTRACT -> ArchiveInspectionPolicy.MAX_RESULT_BYTES
         Kind.READ_ENTRY -> maxBytes.toInt().coerceAtLeast(1)
         Kind.VERIFY -> MAX_VERIFY_REPORT_BYTES
         Kind.SIFT -> MAX_SIFT_REPORT_BYTES
     }
 
-    val nativeResultLimit: Long get() = minOf(maxBytes, mappingCapacity.toLong())
+    val nativeResultLimit: Long get() = if (transaction) maxBytes else minOf(maxBytes, mappingCapacity.toLong())
 
     fun acceptsPasswordBytes(length: Int): Boolean =
         length in 0..ArchiveInspectionPolicy.MAX_PASSWORD_BYTES && (kind != Kind.SIFT || length == 0)
 
     fun acceptsLength(length: Int): Boolean = when (kind) {
-        Kind.CATALOG -> length in ArchiveInspectionWire.HEADER_BYTES..ArchiveInspectionPolicy.MAX_RESULT_BYTES
+        Kind.EDIT -> length in 8..mappingCapacity
+        Kind.CATALOG, Kind.EXTRACT -> length in ArchiveInspectionWire.HEADER_BYTES..ArchiveInspectionPolicy.MAX_RESULT_BYTES
         Kind.READ_ENTRY -> length >= 0 && length.toLong() <= maxBytes
         Kind.VERIFY -> length in 1..MAX_VERIFY_REPORT_BYTES
         Kind.SIFT -> length in 1..MAX_SIFT_REPORT_BYTES
@@ -114,6 +122,12 @@ internal class ArchiveInspectionOperation private constructor(
             val kind = Kind.entries.firstOrNull { it.code == operation }
                 ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
             val name = argument ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+            if (kind == Kind.EXTRACT || kind == Kind.EDIT) {
+                if (maxBytes !in 1L..(1L shl 40) || name.isEmpty() || !acceptsEntryName(name)) {
+                    throw IsolatedInspectionException(ArchiveInspectionStatus.LIMIT)
+                }
+                return ArchiveInspectionOperation(kind, name, maxBytes)
+            }
             if (kind == Kind.READ_ENTRY) return read(name, maxBytes)
             if (kind == Kind.SIFT) {
                 if (maxBytes != MAX_SIFT_REPORT_BYTES.toLong()) {
@@ -124,7 +138,10 @@ internal class ArchiveInspectionOperation private constructor(
             if (name.isNotEmpty() || maxBytes != ArchiveInspectionPolicy.MAX_RESULT_BYTES.toLong()) {
                 throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
             }
-            return if (kind == Kind.CATALOG) catalog() else verify()
+            return when (kind) {
+                Kind.CATALOG -> catalog()
+                else -> verify()
+            }
         }
 
         fun decodeVerification(snapshot: ByteArray): String {

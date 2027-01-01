@@ -43,6 +43,9 @@ class IsolatedArchiveFormatParityInstrumentedTest {
                 val expected = parsePreviewJson(RustBridge.listArchiveDetailed(archive.absolutePath))
                 val actual = repository.previewArchive(archive).getOrThrow()
                 assertEquals(extension, expected, actual)
+                val destination = File(root, "out-$extension")
+                repository.extract(archive, destination).getOrThrow()
+                assertArrayEquals(extension, input.readBytes(), File(destination, actual.entries.single().name).readBytes())
                 assertArrayEquals(extension, before, archive.readBytes())
             }
         } finally {

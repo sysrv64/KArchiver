@@ -1,4 +1,4 @@
-name: Isolated archive preview beta
+name: Isolated archive operations
 
 on:
   workflow_dispatch:
@@ -47,9 +47,9 @@ jobs:
         working-directory: rust
         run: |
           cargo clippy --locked --features isolated-zip-inspection --all-targets -- -D warnings
-          cargo test --locked --features isolated-zip-inspection --lib --test isolated_inspection --test isolated_operations --test isolated_sift --test sift_contract
+          cargo test --locked --features isolated-zip-inspection --lib --test isolated_inspection --test isolated_operations --test isolated_transactions --test isolated_sift --test sift_contract
 
-      - name: Build disposable beta and its instrumentation
+      - name: Build disposable app and instrumentation with default isolation
         run: |
           chmod +x ./gradlew
           ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest \
@@ -64,7 +64,6 @@ jobs:
             --tests '*IsolatedSiftReportTest' \
             --tests '*SiftArchiveScannerTest' \
             -Pkarchiver.releaseGate=true \
-            -Pkarchiver.isolatedArchiveInspection=true \
             --no-daemon --stacktrace
 
       - name: Keep disposable debug and instrumentation APKs

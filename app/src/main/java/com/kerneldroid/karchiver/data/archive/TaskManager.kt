@@ -88,11 +88,12 @@ object TaskManager {
         onlyNames: List<String>? = null,
         title: String? = null,
         relaxLimits: Boolean = false,
-        passwordChars: CharArray? = null
+        passwordChars: CharArray? = null,
+        approvedReplacements: Set<String> = emptySet()
     ): Long {
         attach(context)
         val id = create(TaskKind.EXTRACT, title ?: archive.name, destDir.absolutePath)
-        ArchiveService.startExtractTask(context, id, archive, destDir, password, elevationMode, onlyNames, relaxLimits, passwordChars)
+        ArchiveService.startExtractTask(context, id, archive, destDir, password, elevationMode, onlyNames, relaxLimits, passwordChars, approvedReplacements)
         return id
     }
 

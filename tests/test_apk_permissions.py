@@ -65,6 +65,26 @@ class ApkPermissionsTests(unittest.TestCase):
                 policy.check_permissions(fixture(package), package)
                 policy.check_permission_attributes(xml_fixture(package), package)
 
+    def test_worker_must_be_private_isolated_and_enabled_in_live_apks(self):
+        prefix = "        A: http://schemas.android.com/apk/res/android:"
+        service = "\n".join([
+            "      E: service (line=7)",
+            prefix + f'name(0x01010003)="{policy.APP_ID}.data.isolation.IsolatedZipInspectionService"',
+            prefix + "enabled(0x0101000e)=true",
+            prefix + "exported(0x01010010)=false",
+            prefix + "isolatedProcess(0x010103a9)=true",
+        ]) + "\n"
+        policy.check_archive_worker(service, enabled=True)
+        disabled = service.replace("enabled(0x0101000e)=true", "enabled(0x0101000e)=false")
+        policy.check_archive_worker(disabled, enabled=False)
+        for manifest in (
+            "", disabled, service + service, service.replace("=false", "=true"),
+            service.replace("isolatedProcess(0x010103a9)=true", "isolatedProcess(0x010103a9)=false"),
+            service.replace(prefix + "isolatedProcess", "      E: service (line=8)\n" + prefix + "isolatedProcess"),
+        ):
+            with self.assertRaises(ValueError):
+                policy.check_archive_worker(manifest, enabled=True)
+
     def test_added_or_missing_permission_rejected(self):
         original = fixture()
         for changed in (

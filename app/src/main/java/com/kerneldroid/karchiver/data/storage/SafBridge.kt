@@ -216,7 +216,8 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
         destDir: File,
         volumes: List<AppVolume>,
         isCancelled: () -> Boolean = { false },
-        replaceExisting: Boolean = true
+        replaceExisting: Boolean = true,
+        approvedReplacements: Set<String>? = null
     ): Boolean =
         withContext(Dispatchers.IO) {
             try {
@@ -228,7 +229,8 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
                     checkTransferActive(isCancelled)
                     val copied = SafFs.copyIn(
                         appContext, binding.second, binding.third, kid,
-                        replaceExisting = replaceExisting, isCancelled = isCancelled, mergeDirectories = true
+                        replaceExisting = approvedReplacements?.contains(kid.name) ?: replaceExisting,
+                        isCancelled = isCancelled, mergeDirectories = true
                     )
                     if (!copied) return@withContext false
                 }

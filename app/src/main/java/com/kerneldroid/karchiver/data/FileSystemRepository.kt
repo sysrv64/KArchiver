@@ -628,9 +628,10 @@ class FileSystemRepository {
         onlyNames: List<String>? = null,
         taskId: Long = 0L,
         relaxLimits: Boolean = false,
-        passwordChars: CharArray? = null
+        passwordChars: CharArray? = null,
+        approvedReplacements: Set<String> = emptySet()
     ): Result<Unit> = extractImpl(
-        archive, destDir, password, elevated, elevationMode, onlyNames, taskId, relaxLimits, passwordChars
+        archive, destDir, password, elevated, elevationMode, onlyNames, taskId, relaxLimits, passwordChars, approvedReplacements
     )
 
     suspend fun previewArchive(
@@ -640,19 +641,18 @@ class FileSystemRepository {
         elevationMode: String = "off",
         passwordChars: CharArray? = null
     ): Result<PreviewListing> = withBorrowedPassword(password, passwordChars) {
-        previewArchiveImpl(archive, it, elevated, elevationMode, ArchiveInspectionPurpose.DISPLAY)
+        previewArchiveImpl(archive, it, elevated, elevationMode)
     }
 
-    /** This is the existing operation-owned scan, not a display listing.
-     * Do not use an isolated worker's potentially incomplete result to
-     * authorize Standard extraction conflict handling. */
+    /** Advisory conflict scan. Only the user's approved names may be
+     * replaced when the owner validates the actual extraction manifest. */
     internal suspend fun previewArchiveForConflict(
         archive: File,
         elevated: ElevatedFS?,
         elevationMode: String,
         passwordChars: CharArray?
     ): Result<PreviewListing> = withBorrowedPassword(null, passwordChars) {
-        previewArchiveImpl(archive, it, elevated, elevationMode, ArchiveInspectionPurpose.EXTRACTION_CONFLICT)
+        previewArchiveImpl(archive, it, elevated, elevationMode)
     }
 
     suspend fun searchArchiveContent(

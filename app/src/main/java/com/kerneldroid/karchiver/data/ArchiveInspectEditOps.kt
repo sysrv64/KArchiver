@@ -17,10 +17,9 @@ internal suspend fun FileSystemRepository.previewArchiveImpl(
     archive: File,
     password: CharArray?,
     elevated: ElevatedFS?,
-    elevationMode: String,
-    purpose: ArchiveInspectionPurpose = ArchiveInspectionPurpose.DISPLAY
+    elevationMode: String
 ): Result<PreviewListing> = withContext(Dispatchers.IO) {
-    if (purpose.useIsolation(isolatedArchiveInspectionEnabled())) {
+    if (isolatedArchiveInspectionEnabled()) {
         return@withContext runCatchingCancellable {
             inspectArchiveThroughAuthorizedRoute(archive, password, elevated, elevationMode)
         }
@@ -194,7 +193,9 @@ internal suspend fun FileSystemRepository.testArchiveImpl(
 ): Result<TestReport> = withContext(Dispatchers.IO) {
     if (isolatedArchiveInspectionEnabled()) {
         return@withContext runCatchingCancellable {
-            verifyArchiveIsolated(archive, password, elevated, elevationMode)
+            workerTask(taskId) {
+                verifyArchiveIsolated(archive, password, elevated, elevationMode)
+            }
         }
     }
     runCatching {
@@ -293,6 +294,12 @@ internal suspend fun FileSystemRepository.deleteArchiveEntriesImpl(
     taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     if (names.isEmpty()) return@withContext Result.success(Unit)
+    if (isolatedArchiveInspectionEnabled()) {
+        return@withContext runCatchingCancellable {
+            editArchiveIsolated(archive, password, taskId,
+                org.json.JSONObject().put("op", "delete").put("names", org.json.JSONArray(names)))
+        }
+    }
     runCatching {
         if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
@@ -316,6 +323,13 @@ internal suspend fun FileSystemRepository.renameArchiveEntryImpl(
     password: CharArray?,
     taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
+    if (isolatedArchiveInspectionEnabled()) {
+        return@withContext runCatchingCancellable {
+            if (from == to) return@runCatchingCancellable
+            editArchiveIsolated(archive, password, taskId,
+                org.json.JSONObject().put("op", "rename").put("from", from).put("to", to))
+        }
+    }
     runCatching {
         if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
@@ -340,6 +354,12 @@ internal suspend fun FileSystemRepository.addFilesToArchiveImpl(
     taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     if (sources.isEmpty()) return@withContext Result.success(Unit)
+    if (isolatedArchiveInspectionEnabled()) {
+        return@withContext runCatchingCancellable {
+            editArchiveIsolated(archive, password, taskId,
+                org.json.JSONObject().put("op", "add"), sources, destDir)
+        }
+    }
     runCatching {
         if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
@@ -365,6 +385,14 @@ internal suspend fun FileSystemRepository.setArchiveEntryMetaImpl(
     password: CharArray?,
     taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
+    if (isolatedArchiveInspectionEnabled()) {
+        return@withContext runCatchingCancellable {
+            if (modifiedMillis < 0 && mode < 0) return@runCatchingCancellable
+            editArchiveIsolated(archive, password, taskId,
+                org.json.JSONObject().put("op", "meta").put("name", entryName)
+                    .put("modified", modifiedMillis).put("mode", mode))
+        }
+    }
     runCatching {
         if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         if (isRarArchive(archive)) error("Editing RAR archives is not supported")
@@ -459,7 +487,7 @@ internal fun parseIsolatedTestReport(json: String): TestReport {
         val report = TestReport(requireNotNull(entries), requireNotNull(totalSize),
             requireNotNull(failures), requireNotNull(passwordRequired))
         require(ok == report.ok)
-        if (report.ok) require(report.totalSize <= 256L * 1024L * 1024L)
+        require(report.totalSize <= ArchiveInspectionPolicy.MAX_TRANSACTION_BYTES)
         if (report.passwordRequired) throw IsolatedInspectionException(ArchiveInspectionStatus.PASSWORD_REQUIRED)
         return report
     } catch (typed: IsolatedInspectionException) {

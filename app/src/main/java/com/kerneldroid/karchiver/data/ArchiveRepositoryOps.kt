@@ -251,9 +251,18 @@ internal suspend fun FileSystemRepository.extractImpl(
     onlyNames: List<String>?,
     taskId: Long,
     relaxLimits: Boolean,
-    passwordChars: CharArray?
+    passwordChars: CharArray?,
+    approvedReplacements: Set<String>
 ): Result<Unit> = withContext(Dispatchers.IO) {
     if (onlyNames != null && onlyNames.isEmpty()) return@withContext Result.success(Unit)
+    if (isolatedArchiveInspectionEnabled()) {
+        return@withContext runCatchingCancellable {
+            withBorrowedPassword(password, passwordChars) { chars ->
+                extractIsolated(archive, destDir, chars, elevated, elevationMode, onlyNames, taskId,
+                    relaxLimits, approvedReplacements)
+            }
+        }
+    }
     val stop = transferCancellation { taskId > 0L && TaskManager.isCancelled(taskId) }
     runCatching {
         checkTransferActive(stop)

@@ -154,6 +154,31 @@ def check_permission_attributes(output: str, app_id: str) -> None:
         raise ValueError("Permission XML records differ from the exact reviewed policy")
 
 
+def check_archive_worker(output: str, *, enabled: bool) -> None:
+    """Require a single private isolated service in the compiled manifest."""
+    name = APP_ID + ".data.isolation.IsolatedZipInspectionService"
+    services: list[dict[str, str]] = []
+    current = None
+    for line in output.splitlines():
+        if element := ELEMENT.fullmatch(line):
+            current = None
+            if element[2] == "service":
+                current = {}
+                services.append(current)
+        elif current is not None and (attribute := ATTRIBUTE.fullmatch(line)):
+            key, value = attribute[2], attribute[3]
+            if key in current:
+                raise ValueError(f"Duplicate service attribute: {key}")
+            current[key] = value
+    workers = [s for s in services if s.get("name") in {f'"{name}"', f'"{name}" (Raw: "{name}")'}]
+    if len(workers) != 1:
+        raise ValueError("Expected exactly one archive worker")
+    expected = {"enabled": str(enabled).lower(), "exported": "false", "isolatedProcess": "true"}
+    for key, value in expected.items():
+        if workers[0].get(key) != value:
+            raise ValueError(f"Archive worker requires {key}={value}")
+
+
 def audit_apk(aapt2: Path, apk: Path, variant: str = "production") -> None:
     if not apk.is_file():
         raise ValueError(f"APK not found: {apk}")
@@ -163,7 +188,9 @@ def audit_apk(aapt2: Path, apk: Path, variant: str = "production") -> None:
         return subprocess.check_output([str(aapt2), "dump", *args, str(apk)], text=True, timeout=60)
 
     check_permissions(dump("permissions"), app_id)
-    check_permission_attributes(dump("xmltree", "--file", "AndroidManifest.xml"), app_id)
+    manifest = dump("xmltree", "--file", "AndroidManifest.xml")
+    check_permission_attributes(manifest, app_id)
+    check_archive_worker(manifest, enabled=variant != "testmode")
 
 
 def main() -> int:

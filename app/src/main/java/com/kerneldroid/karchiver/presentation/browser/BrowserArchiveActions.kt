@@ -252,7 +252,8 @@ internal fun BrowserViewModel.performExtract(
     password: ArchivePassword?,
     onlyNames: List<String>?,
     onDone: (Result<Unit>, File) -> Unit,
-    relaxLimits: Boolean = false
+    relaxLimits: Boolean = false,
+    approvedReplacements: Set<String> = emptySet()
 ) {
     val secret = password?.duplicate()
     viewModelScope.launch {
@@ -277,7 +278,8 @@ internal fun BrowserViewModel.performExtract(
                     _state.value.elevationMode,
                     onlyNames,
                     relaxLimits = relaxLimits,
-                    passwordChars = chars
+                    passwordChars = chars,
+                    approvedReplacements = approvedReplacements
                 )
             }
         }
@@ -309,7 +311,8 @@ internal fun BrowserViewModel.resolveExtractConflict(
             if (request.wouldReplaceSource) {
                 done(Result.failure(ExtractionWouldReplaceSource()), request.destDir)
             } else {
-                performExtract(context, request.archive, request.destDir, request.password, null, done, request.relaxLimits)
+                performExtract(context, request.archive, request.destDir, request.password, null, done,
+                    request.relaxLimits, approvedReplacements = request.names.toSet())
             }
         } finally {
             request.password?.close()

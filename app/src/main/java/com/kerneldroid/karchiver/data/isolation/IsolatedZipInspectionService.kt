@@ -12,13 +12,13 @@ import android.os.SharedMemory
 import android.os.SystemClock
 import android.system.OsConstants
 import com.kerneldroid.karchiver.data.RustBridge
-import com.kerneldroid.karchiver.data.search.SiftBridge
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** One short-lived private worker with an isolated UID; no path-based parser API. */
 class IsolatedZipInspectionService : Service() {
-    private val lifetime = ArchiveWorkerLifetime()
+    private lateinit var lifetime: ArchiveWorkerLifetime
+    private var transactionBinding = false
     // A stalled main looper must not extend native parser lifetime.
     private val watchdog = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "archive-inspection-deadline").apply { isDaemon = true }
@@ -29,7 +29,7 @@ class IsolatedZipInspectionService : Service() {
     private fun ownerCalling(): Boolean = isolated() && Binder.getCallingUid() == applicationInfo.uid
 
     private fun retireWorker() {
-        lifetime.retire()
+        if (::lifetime.isInitialized) lifetime.retire()
         if (isolated()) Process.killProcess(Process.myPid())
     }
 
@@ -40,7 +40,8 @@ class IsolatedZipInspectionService : Service() {
     @TargetApi(29)
     private val endpoint = object : IIsolatedZipInspection.Stub() {
         override fun inspect(
-            archive: ParcelFileDescriptor?,
+            inputs: Array<out ParcelFileDescriptor?>?,
+            scratch: ParcelFileDescriptor?,
             nameHint: String?,
             password: ByteArray?,
             operation: Int,
@@ -48,64 +49,35 @@ class IsolatedZipInspectionService : Service() {
             maxBytes: Long,
             callback: IArchiveInspectionCallback?
         ) {
-            if (!ownerCalling()) {
-                runCatching { archive?.close() }
+            fun release() {
+                inputs?.forEach { runCatching { it?.close() } }
+                runCatching { scratch?.close() }
                 password?.fill(0)
+            }
+            if (!ownerCalling() || !lifetime.admit(now())) {
+                release()
                 return
             }
-            // Consume the one-shot admission before validating the request. A
-            // rejected request cannot reset the worker or replace its callback.
-            if (!lifetime.admit(now())) {
-                runCatching { archive?.close() }
-                password?.fill(0)
-                return
-            }
-            if (archive == null || nameHint == null || password == null || callback == null ||
-                !ArchiveInspectionPolicy.acceptsNameHint(nameHint) ||
-                password.size > ArchiveInspectionPolicy.MAX_PASSWORD_BYTES
+            if (inputs == null || inputs.size !in 1..ArchiveInspectionPolicy.MAX_INPUTS ||
+                inputs.any { it == null } || nameHint == null || password == null || callback == null ||
+                !ArchiveInspectionPolicy.acceptsNameHint(nameHint) || password.size > ArchiveInspectionPolicy.MAX_PASSWORD_BYTES
             ) {
-                runCatching { archive?.close() }
-                password?.fill(0)
-                if (callback != null) reply(callback, ArchiveInspectionStatus.INVALID.code)
-                else retireWorker()
+                release()
+                if (callback != null) reply(callback, ArchiveInspectionStatus.INVALID.code) else retireWorker()
                 return
             }
-
-            val request = try {
-                ArchiveInspectionOperation.fromRequest(operation, argument, maxBytes).also {
-                    if (!it.acceptsPasswordBytes(password.size)) {
-                        throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
-                    }
+            try {
+                val request = ArchiveInspectionOperation.fromRequest(operation, argument, maxBytes)
+                if (!request.acceptsPasswordBytes(password.size) ||
+                    request.transaction != (scratch != null) || request.longRunning != transactionBinding) {
+                    throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
                 }
-            } catch (failure: IsolatedInspectionException) {
-                runCatching { archive.close() }
-                password.fill(0)
-                reply(callback, failure.status.code)
-                return
-            } catch (_: OutOfMemoryError) {
-                runCatching { archive.close() }
-                password.fill(0)
-                reply(callback, ArchiveInspectionStatus.LIMIT.code)
-                return
-            }
-            // The callback belongs to the initiating client. Losing its
-            // process must retire the worker even if unbind is delayed.
-            try {
                 callback.asBinder().linkToDeath(clientDied, 0)
-            } catch (_: Exception) {
-                runCatching { archive.close() }
-                password.fill(0)
-                retireWorker()
-                return
-            }
-            try {
                 Thread({
                     try {
-                        archive.use {
-                            if (lifetime.canRun(now())) {
-                                runInspection(it, nameHint, password, request, callback)
-                            } else retireWorker()
-                        }
+                        if (lifetime.canRun(now())) {
+                            runInspection(inputs.map { checkNotNull(it) }, scratch, nameHint, password, request, callback)
+                        } else retireWorker()
                     } catch (_: Exception) {
                         sendFailure(callback)
                     } catch (_: LinkageError) {
@@ -115,16 +87,17 @@ class IsolatedZipInspectionService : Service() {
                     } catch (_: VirtualMachineError) {
                         retireWorker()
                     } finally {
-                        password.fill(0)
+                        release()
                     }
                 }, "isolated-archive-inspection").start()
+            } catch (e: IsolatedInspectionException) {
+                release()
+                reply(callback, e.status.code)
             } catch (_: Exception) {
-                runCatching { archive.close() }
-                password.fill(0)
+                release()
                 sendFailure(callback)
             } catch (_: OutOfMemoryError) {
-                runCatching { archive.close() }
-                password.fill(0)
+                release()
                 reply(callback, ArchiveInspectionStatus.LIMIT.code)
             }
         }
@@ -136,14 +109,15 @@ class IsolatedZipInspectionService : Service() {
 
     @TargetApi(29)
     private fun runInspection(
-        archive: ParcelFileDescriptor,
+        inputs: List<ParcelFileDescriptor>,
+        scratch: ParcelFileDescriptor?,
         nameHint: String,
         password: ByteArray,
         operation: ArchiveInspectionOperation,
         callback: IArchiveInspectionCallback
     ) {
-        val before = ZipInspectionDescriptor.readOnlyRegular(archive)
-        if (before == null) {
+        val before = inputs.map { ZipInspectionDescriptor.readOnlyRegular(it) }
+        if (before.any { it == null }) {
             password.fill(0)
             reply(callback, ArchiveInspectionStatus.INVALID.code)
             return
@@ -160,22 +134,18 @@ class IsolatedZipInspectionService : Service() {
             check(memory.setProtect(OsConstants.PROT_READ or OsConstants.PROT_WRITE))
             val mapping = memory.mapReadWrite()
             val result = try {
-                when (operation.kind) {
-                    ArchiveInspectionOperation.Kind.CATALOG ->
-                        RustBridge.inspectArchiveFd(archive.fd, nameHint, password, mapping)
-                    ArchiveInspectionOperation.Kind.SIFT ->
-                        SiftBridge.siftScanIsolated(archive.fd, nameHint, operation.siftRequest, mapping)
-                    else -> RustBridge.inspectArchiveOperationFd(
-                        archive.fd, nameHint, password, operation.kind.code,
-                        operation.entryName, operation.nativeResultLimit, mapping
-                    )
-                }
+                RustBridge.runArchiveWorker(
+                    IntArray(inputs.size) { inputs[it].fd }, nameHint, password,
+                    operation.kind.code, operation.argument, operation.nativeResultLimit, scratch?.fd ?: -1, mapping
+                )
             } finally {
                 password.fill(0)
                 SharedMemory.unmap(mapping)
             }
-            val after = ZipInspectionDescriptor.readOnlyRegular(archive)
-            if (after == null || !ZipInspectionDescriptor.unchanged(before, after)) {
+            if (inputs.indices.any { i ->
+                    val after = ZipInspectionDescriptor.readOnlyRegular(inputs[i])
+                    after == null || !ZipInspectionDescriptor.unchanged(checkNotNull(before[i]), after)
+                }) {
                 reply(callback, ArchiveInspectionStatus.INVALID.code)
             } else if (result == 0 && operation.acceptsLength(result)) {
                 reply(callback, 0)
@@ -214,9 +184,15 @@ class IsolatedZipInspectionService : Service() {
         if (!isolated()) return null
         // Bound even when the client disappears before sending the first request.
         // Do not extend lifetime for new bindings, requests or accepted callbacks.
+        val transaction = intent?.action == ArchiveInspectionPolicy.TRANSACTION_ACTION
+        val timeout = if (transaction) ArchiveInspectionPolicy.TRANSACTION_TIMEOUT_MS else ArchiveInspectionPolicy.TIMEOUT_MS
+        if (!::lifetime.isInitialized) {
+            transactionBinding = transaction
+            lifetime = ArchiveWorkerLifetime(timeout)
+        }
         if (lifetime.bind(now())) {
             try {
-                watchdog.schedule({ retireWorker() }, ArchiveInspectionPolicy.TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                watchdog.schedule({ retireWorker() }, timeout, TimeUnit.MILLISECONDS)
             } catch (_: RuntimeException) {
                 retireWorker()
                 return null

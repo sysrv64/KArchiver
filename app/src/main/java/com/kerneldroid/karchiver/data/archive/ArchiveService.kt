@@ -86,11 +86,12 @@ class ArchiveService : Service() {
             elevationMode: String,
             onlyNames: List<String>? = null,
             relaxLimits: Boolean = false,
-            passwordChars: CharArray? = null
+            passwordChars: CharArray? = null,
+            approvedReplacements: Set<String> = emptySet()
         ) {
             val spec = OpSpec(
                 taskId, OpKind.EXTRACT, archive.name, listOf(archive), destDir, elevationMode,
-                onlyNames = onlyNames, relaxLimits = relaxLimits
+                onlyNames = onlyNames, relaxLimits = relaxLimits, existingNames = approvedReplacements
             )
             startServiceOrFail(context, spec, password, passwordChars)
         }
@@ -462,7 +463,8 @@ class ArchiveService : Service() {
                         spec.onlyNames,
                         spec.taskId,
                         spec.relaxLimits,
-                        passwordChars = passwordChars
+                        passwordChars = passwordChars,
+                        approvedReplacements = spec.existingNames.orEmpty()
                     )
                 }
                 OpKind.COPY, OpKind.MOVE -> {
@@ -715,9 +717,9 @@ class ArchiveService : Service() {
     }
 
     private fun readTaskProgress(taskId: Long): Pair<Long, Long> {
+        TaskManager.readLiveProgress(taskId)?.let { return it }
         val kind = synchronized(lock) { specs[taskId]?.kind }
         if (kind == OpKind.COPY || kind == OpKind.MOVE) {
-            TaskManager.readLiveProgress(taskId)?.let { return it }
             val task = TaskManager.tasks.value.firstOrNull { it.id == taskId }
             return if (task != null) Pair(task.done, task.total) else Pair(0L, 0L)
         }

@@ -14,6 +14,14 @@ class IsolatedTestReportTest {
         assertTrue(report.ok)
     }
 
+    @Test fun verifyAcceptsStreamingTotalsThroughTheTransactionLimit() {
+        val limit = 64L * 1024 * 1024 * 1024
+        assertEquals(limit, parseIsolatedTestReport(success.replace("48", limit.toString())).totalSize)
+        assertThrows(IsolatedInspectionException::class.java) {
+            parseIsolatedTestReport(success.replace("48", (limit + 1).toString()))
+        }
+    }
+
     @Test fun ordinaryFailureReportPreservesDiagnostics() {
         val report = parseIsolatedTestReport(
             """{"entries":1,"ok":false,"totalSize":48,"passwordRequired":false,"failures":[{"name":"notes β.txt","reason":"checksum mismatch"}]}"""

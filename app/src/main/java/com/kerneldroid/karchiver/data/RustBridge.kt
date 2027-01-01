@@ -57,6 +57,15 @@ object RustBridge {
     @JvmStatic external fun extractFd(taskId: Long, fd: Int, destDir: String, nameHint: String): Int
     @JvmStatic external fun extractWithPasswordFd(taskId: Long, fd: Int, destDir: String, password: ByteArray, nameHint: String): Int
     @JvmStatic external fun listArchiveDetailedFd(fd: Int, nameHint: String): String
+    @JvmStatic external fun runArchiveWorker(
+        descriptors: IntArray, hint: String, password: ByteArray, operation: Int,
+        argument: String, limit: Long, scratch: Int, output: java.nio.ByteBuffer
+    ): Int
+    @JvmStatic external fun publishIsolatedExtraction(
+        taskId: Long, scratch: Int, destination: String, sources: Array<String>,
+        names: Array<String>, fields: LongArray, selected: Array<String>,
+        replace: Array<String>, relaxed: Boolean
+    ): Int
     /** Writes a bounded binary metadata frame into a direct buffer; negative return is a typed failure. */
     @JvmStatic external fun inspectArchiveFd(fd: Int, nameHint: String, password: ByteArray, output: java.nio.ByteBuffer): Int
     /** Reads one member or verification report into a direct buffer; zero is valid member length. */
@@ -158,7 +167,18 @@ object RustBridge {
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
 
+    private val isolatedNotices = LinkedHashMap<Long, String>()
+
+    internal fun recordIsolatedEditNotice(taskId: Long, notice: String) = synchronized(isolatedNotices) {
+        isolatedNotices.remove(taskId)
+        if (notice.isNotEmpty()) {
+            if (isolatedNotices.size >= 64) isolatedNotices.remove(isolatedNotices.keys.first())
+            isolatedNotices[taskId] = notice
+        }
+    }
+
     fun consumeLastArchiveEditNotice(): String? {
+        synchronized(isolatedNotices) { isolatedNotices.remove(0L) }?.let { return it }
         if (!isLoaded()) return null
         return try {
             takeLastArchiveEditNotice()?.takeIf { it.isNotBlank() }
@@ -168,6 +188,7 @@ object RustBridge {
     }
 
     fun consumeArchiveEditNotice(taskId: Long): String? {
+        synchronized(isolatedNotices) { isolatedNotices.remove(taskId) }?.let { return it }
         if (!isLoaded()) return null
         return try {
             val notice = if (taskId != 0L) takeArchiveEditNoticeForTask(taskId) else takeLastArchiveEditNotice()

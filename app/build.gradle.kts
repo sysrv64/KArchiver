@@ -40,22 +40,34 @@ val testMode = providers.gradleProperty("karchiver.testMode")
 val releaseGate = providers.gradleProperty("karchiver.releaseGate")
     .map { it.toBooleanStrict() }.orElse(false).get()
 require(!(testMode && releaseGate)) { "releaseGate requires live code; testMode is synthetic" }
-// Explicit until device parity is established. The legacy property remains
-// accepted for existing test commands; contradictory values are rejected.
+// Live builds isolate archive operations by default. Retain the legacy
+// flag for diagnostic debug builds and reject contradictory values.
 val isolatedArchiveProperty = providers.gradleProperty("karchiver.isolatedArchiveInspection")
     .map { it.toBooleanStrict() }.orNull
 val legacyIsolationProperty = providers.gradleProperty("karchiver.isolatedZipInspection")
     .map { it.toBooleanStrict() }.orNull
 require(isolatedArchiveProperty == null || legacyIsolationProperty == null ||
     isolatedArchiveProperty == legacyIsolationProperty) { "Conflicting archive isolation options" }
-val isolatedZipInspection = isolatedArchiveProperty ?: legacyIsolationProperty ?: false
-require(!isolatedZipInspection || (!fdroidBuild && !testMode && !prebuiltNative)) {
-    "Isolated archive inspection requires a live build from native source"
-}
-require(!fdroidBuild || (!testMode && !releaseGate && bridgeSpaceCheck.get())) {
+val isolatedZipInspection = isolatedArchiveProperty ?: legacyIsolationProperty ?: !testMode
+require(!isolatedZipInspection || !testMode) { "Synthetic tasks cannot exercise archive isolation" }
+require(!fdroidBuild || (isolatedZipInspection && !testMode && !releaseGate && bridgeSpaceCheck.get())) {
     "F-Droid requires the normal production feature set"
 }
 val generatedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
+
+abstract class IsolatedTestFixtures : DefaultTask() {
+    @get:InputFile abstract val rarVolumes: RegularFileProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction fun copyVolumes() {
+        val source = rarVolumes.get().asFile
+        source.copyTo(outputDir.file(source.name).get().asFile, overwrite = true)
+    }
+}
+
+val isolatedTestFixtures = tasks.register<IsolatedTestFixtures>("isolatedTestFixtures") {
+    rarVolumes.set(layout.projectDirectory.file("src/test/resources/molt/native-rar5-store-volumes.bin"))
+}
 
 android {
     namespace = "com.kerneldroid.karchiver"
@@ -323,6 +335,7 @@ val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
     } else "cargo"
     inputs.file(rootProject.layout.projectDirectory.file("gradle/cargo-ndk.version"))
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    val buildIsolatedWorker = isolatedZipInspection
     argumentProviders.add(
         CommandLineArgumentProvider {
             listOf(
@@ -332,18 +345,22 @@ val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
                 "--platform", "26",
                 "-o", outputDir.get().asFile.absolutePath,
                 "build", "--release", "--lib", "--locked",
-            ) + if (isolatedZipInspection) listOf("--features", "isolated-zip-inspection") else emptyList()
+            ) + if (buildIsolatedWorker) listOf("--features", "isolated-zip-inspection") else emptyList()
         }
     )
 }
 
 androidComponents {
     beforeVariants(selector().withBuildType("release")) {
-        // A release-gate package must never create an installable production APK.
-        // Explicit native-source isolation is otherwise available to both variants.
-        if (releaseGate || (prebuiltNative && prebuiltAbis.size != 2)) it.enable = false
+        // Diagnostic opt-outs and disposable test packages must never ship.
+        if (!isolatedZipInspection || releaseGate || (prebuiltNative && prebuiltAbis.size != 2)) it.enable = false
     }
     onVariants { variant ->
+        if (isolatedZipInspection) {
+            variant.androidTest?.sources?.assets?.addGeneratedSourceDirectory(
+                isolatedTestFixtures, IsolatedTestFixtures::outputDir
+            )
+        }
         if (!prebuiltNative) {
             variant.sources.jniLibs?.addGeneratedSourceDirectory(
                 cargoBuildTask,

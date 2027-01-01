@@ -19,6 +19,36 @@ class ArchiveInspectionOperationTest {
     }
 
     @Test
+    fun transactionOutputAndResponseHaveIndependentLimits() {
+        val limit = 17L * 1024 * 1024 * 1024
+        val extraction = ArchiveInspectionOperation.fromRequest(4, """{"op":"extract"}""", limit)
+        val edit = ArchiveInspectionOperation.fromRequest(5, """{"op":"add"}""", limit)
+        for (request in listOf(extraction, edit)) {
+            assertTrue(request.transaction)
+            assertEquals(limit, request.nativeResultLimit)
+            assertEquals(ArchiveInspectionPolicy.TRANSACTION_TIMEOUT_MS, request.timeoutMs)
+            assertFalse(request.acceptsResponse(0, false))
+            assertFalse(request.acceptsResponse(request.mappingCapacity + 1, true))
+            for (bad in listOf(-1L, 0L, (1L shl 40) + 1)) {
+                assertThrows(IsolatedInspectionException::class.java) {
+                    ArchiveInspectionOperation.fromRequest(request.kind.code, request.argument, bad)
+                }
+            }
+        }
+        assertEquals(capacity, extraction.mappingCapacity.toLong())
+        assertEquals(256, edit.mappingCapacity)
+        assertFalse(edit.acceptsResponse(7, true))
+        assertTrue(edit.acceptsResponse(8, true))
+        val verifier = ArchiveInspectionOperation.fromRequest(2, "", capacity)
+        assertFalse(verifier.transaction)
+        assertTrue(verifier.longRunning)
+        assertEquals(ArchiveInspectionOperation.MAX_VERIFY_REPORT_BYTES.toLong(), verifier.nativeResultLimit)
+        assertThrows(IsolatedInspectionException::class.java) {
+            ArchiveInspectionOperation.fromRequest(2, "ignored", capacity)
+        }
+    }
+
+    @Test
     fun selectedMemberUsesExactIdentifierAndCallerBound() {
         val selected = ArchiveInspectionOperation.fromRequest(1, "books/әлем.txt", 48)
         assertEquals("books/әлем.txt", selected.entryName)

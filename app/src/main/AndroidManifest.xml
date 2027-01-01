@@ -75,7 +75,7 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- Disabled unless the matching native-source isolation feature is enabled. -->
+        <!-- Private single-use archive workers are bound on API 29 and later. -->
         <service
             android:name=".data.isolation.IsolatedZipInspectionService"
             android:enabled="${isolatedZipInspectionEnabled}"

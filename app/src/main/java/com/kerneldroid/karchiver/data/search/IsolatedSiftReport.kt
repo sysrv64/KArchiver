@@ -83,7 +83,7 @@ internal fun parseIsolatedSiftReport(
             checkActive()
             when (field) {
                 "format" -> format = reader.readString(16).also { require(it in SIFT_FORMATS) }
-                "entries" -> reader.boundedArray(if (includeIndex) ArchiveInspectionPolicy.MAX_ENTRIES else 0) {
+                "entries" -> reader.boundedArray(if (includeIndex) ArchiveInspectionPolicy.MAX_SIFT_ENTRIES else 0) {
                     checkActive()
                     entries.add(entry())
                 }
