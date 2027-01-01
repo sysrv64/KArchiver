@@ -943,14 +943,13 @@ pub fn list_detailed_from_file(file: File, format: Format) -> Result<PreviewList
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     format: Format,
     limits: &Limits,
     budget: &mut super::inspection::CatalogBudget,
 ) -> Result<PreviewListing> {
-    let compressed = file.metadata()?.len();
-    let reader =
-        open_tar_reader_source(super::inspection::InspectionReader::new(file), format, true)?;
+    let compressed = file.metadata().len();
+    let reader = open_tar_reader_source(file, format, true)?;
     list_detailed_with_limits(reader, compressed, limits, |entry| budget.check(entry))
 }
 
@@ -1187,7 +1186,7 @@ fn read_entry_bytes_with_reader(
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_read_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     format: Format,
     entry_name: &str,
     max_bytes: u64,
@@ -1196,26 +1195,24 @@ pub(crate) fn inspect_read_from_file(
     let compressed = if format == Format::Tar {
         0
     } else {
-        file.metadata()?.len()
+        file.metadata().len()
     };
-    let reader =
-        open_tar_reader_source(super::inspection::InspectionReader::new(file), format, true)?;
+    let reader = open_tar_reader_source(file, format, true)?;
     read_entry_bytes_with_reader(reader, compressed, entry_name, max_bytes, limits, true)
 }
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_test_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     format: Format,
     limits: &Limits,
 ) -> Result<TestReport> {
     let compressed = if format == Format::Tar {
         0
     } else {
-        file.metadata()?.len()
+        file.metadata().len()
     };
-    let reader =
-        open_tar_reader_source(super::inspection::InspectionReader::new(file), format, true)?;
+    let reader = open_tar_reader_source(file, format, true)?;
     test_with_reader(reader, compressed, limits)
 }
 

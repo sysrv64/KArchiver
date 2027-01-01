@@ -5,6 +5,7 @@ use karchiver_rs::{
     format::Format,
     io_util::Limits,
 };
+use std::io::{Seek, SeekFrom};
 use std::{fs, fs::File, os::fd::AsRawFd};
 
 fn operate(
@@ -68,7 +69,8 @@ fn member_bytes_and_verification_use_all_fourteen_real_formats() {
             &CompressionOptions::default(),
         )
         .unwrap();
-        let file = File::open(&dest).unwrap();
+        let mut file = File::open(&dest).unwrap();
+        file.seek(SeekFrom::Start(5)).unwrap();
         let listing = backend::list_detailed(&dest, format).unwrap();
         let member = listing.entries.iter().find(|e| !e.is_dir).unwrap();
         let mut buffer = vec![0x5a; 4096];
@@ -82,6 +84,11 @@ fn member_bytes_and_verification_use_all_fourteen_real_formats() {
             &mut buffer,
         )
         .unwrap_or_else(|e| panic!("{format:?} member: {e}"));
+        assert_eq!(
+            file.stream_position().unwrap(),
+            5,
+            "{format:?} member cursor"
+        );
         assert_eq!(&buffer[..used], payload, "{format:?}");
         assert!(buffer[used..].iter().all(|&x| x == 0x5a));
         buffer.fill(0x5a);
@@ -95,6 +102,11 @@ fn member_bytes_and_verification_use_all_fourteen_real_formats() {
             &mut buffer,
         )
         .unwrap_or_else(|e| panic!("{format:?} verify: {e}"));
+        assert_eq!(
+            file.stream_position().unwrap(),
+            5,
+            "{format:?} verify cursor"
+        );
         verify_json(&buffer[..used], 1, payload.len());
         assert!(buffer[used..].iter().all(|&x| x == 0x5a));
         assert!(file.metadata().is_ok());

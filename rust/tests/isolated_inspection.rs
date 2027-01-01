@@ -7,6 +7,7 @@ use karchiver_rs::{
     format::Format,
     io_util::Limits,
 };
+use std::io::{Seek, SeekFrom};
 
 fn read_catalog(data: &[u8]) -> PreviewListing {
     fn take<'a>(source: &mut &'a [u8], n: usize) -> &'a [u8] {
@@ -88,10 +89,16 @@ fn all_single_descriptor_formats_reuse_backend_metadata() {
             &CompressionOptions::default(),
         )
         .unwrap();
-        let file = File::open(&dest).unwrap();
+        let mut file = File::open(&dest).unwrap();
+        file.seek(SeekFrom::Start(5)).unwrap();
         let mut result = vec![0; 16 * 1024];
         let used = inspection::inspect_fd(file.as_raw_fd(), &name, b"", &mut result)
             .unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        assert_eq!(
+            file.stream_position().unwrap(),
+            5,
+            "{format:?} catalog cursor"
+        );
         assert_parity(
             backend::list_detailed(&dest, format).unwrap(),
             read_catalog(&result[..used]),
@@ -118,7 +125,8 @@ fn encrypted_zip_and_header_encrypted_sevenz_rar_have_typed_password_results() {
             &CompressionOptions::default(),
         )
         .unwrap();
-        let file = File::open(&dest).unwrap();
+        let mut file = File::open(&dest).unwrap();
+        file.seek(SeekFrom::Start(11)).unwrap();
         let mut output = vec![0; 16 * 1024];
         let used =
             inspection::inspect_fd(file.as_raw_fd(), &name, password.as_bytes(), &mut output)
@@ -134,6 +142,11 @@ fn encrypted_zip_and_header_encrypted_sevenz_rar_have_typed_password_results() {
             "{format:?}: {wrong}"
         );
         assert!(output.iter().all(|&x| x == 17));
+        assert_eq!(
+            file.stream_position().unwrap(),
+            11,
+            "{format:?} failed probe"
+        );
         if format != Format::Zip {
             let missing =
                 inspection::inspect_fd(file.as_raw_fd(), &name, b"", &mut output).unwrap_err();

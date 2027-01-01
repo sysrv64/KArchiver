@@ -58,6 +58,15 @@ The Sift acceptance class checks a direct descriptor result, a two-pass
 member-regex/content query, hidden-member filtering, and regular ZIP, TAR and
 7z search fixtures through the application scanner. It checks source hashes
 before and after; no device-runtime result is inferred from compilation.
+The additional cancellation smoke case starts a background content-only query,
+cancels its caller, runs catalog and Verify and repeats the query on the same
+ordinary archive; it checks the caller's nonzero FD offset and source digest.
+It does not prove the exact instant of native dispatch or worker death.
+Record any BUSY response during retirement as such, retry only explicitly,
+and confirm that a subsequent ordinary operation succeeds; never treat BUSY
+as successful search. For a solid 7z, compare selected-member retention to
+normal full solid-block decoding; retain the original checksum checks and
+measure retained bytes separately from decoded bytes and combined PSS.
 
 Do not count skipped tests as a pass. Do not interpret host compilation as
 a device test. On API 26–28 the ordinary preview implementation remains in

@@ -309,9 +309,12 @@ pub fn list_detailed(archive: &Path, _format: Format) -> Result<PreviewListing> 
 }
 
 pub fn list_detailed_from_file(file: File, _format: Format) -> Result<PreviewListing> {
+    list_detailed_from_metadata(file.metadata().ok())
+}
+
+pub(crate) fn list_detailed_from_metadata(md: Option<std::fs::Metadata>) -> Result<PreviewListing> {
     check_cancelled()?;
     let name = output_name_opt(None)?;
-    let md = file.metadata().ok();
     let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
     let modified = md
         .as_ref()
@@ -522,7 +525,7 @@ pub fn test_from_file(file: File, format: Format, limits: &Limits) -> Result<Tes
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_read_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     format: Format,
     entry_name: &str,
     max_bytes: u64,
@@ -533,19 +536,19 @@ pub(crate) fn inspect_read_from_file(
     if target.trim_matches('/') != expected.trim_matches('/') {
         return Err(ArchiveError::invalid("entry not found"));
     }
-    let compressed = file.metadata()?.len();
-    let reader = open_decoder_source(super::inspection::InspectionReader::new(file), format, true)?;
+    let compressed = file.metadata().len();
+    let reader = open_decoder_source(file, format, true)?;
     read_entry_bytes_with_reader(reader, &expected, compressed, max_bytes, limits)
 }
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_test_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     format: Format,
     limits: &Limits,
 ) -> Result<TestReport> {
     let name = output_name_opt(None)?;
-    let compressed = file.metadata()?.len();
-    let reader = open_decoder_source(super::inspection::InspectionReader::new(file), format, true)?;
+    let compressed = file.metadata().len();
+    let reader = open_decoder_source(file, format, true)?;
     test_with_reader(reader, name, compressed, limits)
 }

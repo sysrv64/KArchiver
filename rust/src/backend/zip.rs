@@ -1309,14 +1309,13 @@ pub fn list_detailed_from_file(file: File, password: Option<&[u8]>) -> Result<Pr
 
 #[cfg(feature = "isolated-zip-inspection")]
 fn open_inspection_archive(
-    file: File,
+    file: super::inspection::InspectionReader,
 ) -> Result<ZipArchive<BufReader<super::inspection::InspectionReader>>> {
     let (file, count, directory) = crate::sift::admit_inspection(file)?;
     let cfg = ::zip::read::Config {
         archive_offset: ::zip::read::ArchiveOffset::Known(0),
     };
-    let reader =
-        BufReader::with_capacity(IO_BUF_CAP, super::inspection::InspectionReader::new(file));
+    let reader = BufReader::with_capacity(IO_BUF_CAP, file);
     let archive = ZipArchive::with_config(cfg, reader).map_err(|e| match e {
         ZipError::Io(e) => classify_io(e),
         other => map_open_err(other),
@@ -1332,11 +1331,11 @@ fn open_inspection_archive(
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     password: Option<&[u8]>,
     budget: &mut super::inspection::CatalogBudget,
 ) -> Result<PreviewListing> {
-    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let archive_compressed = file.metadata().len();
     let mut archive = open_inspection_archive(file)?;
     if let Some(pw) = password.filter(|p| !p.is_empty()) {
         verify_zip_password_checked(&mut archive, Some(pw), true, archive_compressed)?;
@@ -1372,13 +1371,13 @@ fn admit_inspection_member<R: Read + Seek>(
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_read_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     entry_name: &str,
     password: Option<&[u8]>,
     max_bytes: u64,
     limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let compressed = file.metadata()?.len();
+    let compressed = file.metadata().len();
     let mut archive = open_inspection_archive(file)?;
     let target = trim_name(&sanitize_entry_name(entry_name)?);
     let mut found = None;
@@ -1410,11 +1409,11 @@ pub(crate) fn inspect_read_from_file(
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_test_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     password: Option<&[u8]>,
     limits: &Limits,
 ) -> Result<TestReport> {
-    let compressed = file.metadata()?.len();
+    let compressed = file.metadata().len();
     let mut archive = open_inspection_archive(file)?;
     for index in 0..archive.len() {
         check_cancelled()?;

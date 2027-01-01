@@ -40,8 +40,9 @@ internal object IsolatedZipInspector {
 
     /**
      * Inspect an already authorized, seekable regular file through a borrowed
-     * read-only descriptor. The caller retains ownership of [pfd] but must not
-     * use its shared file offset concurrently with this request.
+     * read-only descriptor. The caller retains ownership of [pfd] and keeps
+     * it open until the operation returns. Native positional reads preserve its
+     * cursor, but the source is not an immutable snapshot of file contents.
      * Once selected, any failure is terminal; never retry in the main process.
      */
     suspend fun inspectDescriptor(

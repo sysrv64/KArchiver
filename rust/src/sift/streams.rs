@@ -6,7 +6,6 @@
 //! every preceding byte, so its whole decoded stream (headers, skipped files,
 //! padding and trailer included) is subject to the query's byte budget.
 use std::{
-    fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -62,7 +61,7 @@ impl<R: Read> Read for Guarded<'_, R> {
 // FrameDecoder returns EOF when a block header is missing. Validate a standard
 // single frame structurally first so truncated data cannot be reported as a
 // successful text match. Block data are skipped by seeking, not decompressed.
-fn validate_lz4_frame(file: &mut File, budget: u64, cancelled: &AtomicBool) -> Result<()> {
+fn validate_lz4_frame(file: &mut PhysicalInput, budget: u64, cancelled: &AtomicBool) -> Result<()> {
     let len = file.metadata()?.len();
     if len > budget.saturating_add(1024 * 1024) {
         return Err(ArchiveError::limit("Sift LZ4 input size"));
@@ -125,7 +124,7 @@ fn validate_lz4_frame(file: &mut File, budget: u64, cancelled: &AtomicBool) -> R
 }
 
 fn decoder<'a>(
-    mut file: File,
+    mut file: PhysicalInput,
     format: Format,
     budget: u64,
     cancelled: &'a AtomicBool,
@@ -359,12 +358,12 @@ fn account_decoded(input: &TarSource<'_>, cx: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-fn scan_tar(file: File, format: Format, cx: &mut Context<'_>) -> Result<()> {
+fn scan_tar(file: PhysicalInput, format: Format, cx: &mut Context<'_>) -> Result<()> {
     let budget = cx.total_left();
     let mut input = if format == Format::Tar {
         let len = file.metadata()?.len();
         TarSource::Plain {
-            file: BufReader::with_capacity(IO_CHUNK, PhysicalInput::new(file, cx.isolated)),
+            file: BufReader::with_capacity(IO_CHUNK, file),
             len,
             pos: 0,
         }
@@ -526,7 +525,7 @@ fn scan_tar(file: File, format: Format, cx: &mut Context<'_>) -> Result<()> {
 }
 
 pub(super) fn scan(
-    file: File,
+    file: PhysicalInput,
     format: Format,
     name_hint: &str,
     cx: &mut Context<'_>,

@@ -87,16 +87,26 @@ member is an archive-internal identifier, never a filesystem output path. The re
 at most one waiting request. Further requests return a retryable busy
 message without falling back to the main parser. The caller distinguishes
 its own deadline, binding unavailability and worker interruption. The
-watchdog starts at binding; a completed or abandoned exchange retires its
-worker and ignores late callbacks. Transient errors have localized messages
+worker watchdog starts at its first binding independently of the main looper
+and never extends its lifetime on another request. The client asks the worker
+to retire after copying the result, before decoding the copy. Death of the
+client callback also retires the worker. One worker admits only one request
+and publishes at most one terminal response. Before the next parser receives
+a descriptor, its admission waits for the preceding dispatched worker's
+Binder death (or observed dead Binder) and for any admitted callback copy to
+release its mapping. A 1.5-second retirement wait returns BUSY if incomplete;
+the retirement fence remains in place for subsequent retry. Disconnecting or
+unbinding alone is not proof of retirement. Transient errors have localized messages
 and an explicit same-route retry, not an automatic parser downgrade.
 The Android worker unmaps its writable view and uses read-only mapping
 protection before sending the result. A small Binder callback transports
 status, length and the shared-memory handle. The receiver validates the
 actual caller UID and copies only the bounded written bytes into a private
-snapshot before decoding. SharedMemory protection does not revoke pre-existing
-mappings, so the snapshot and validation remain necessary even for an isolated
-worker. A compromised worker may still falsify metadata; this is not an
+snapshot before decoding. Abandoned or duplicate private copies are cleared;
+decoded metadata/report copies are cleared on the IO dispatcher. A successful
+raw member result is transferred to its caller, which owns those bytes.
+SharedMemory protection does not revoke pre-existing mappings, so the snapshot
+and validation remain necessary even for an isolated worker. A compromised worker may still falsify metadata; this is not an
 authentication guarantee. No arbitrary write handles, privileged service
 Binder, full archive pathname or destination path cross this boundary.
 
@@ -116,8 +126,15 @@ names) are refused. Catalog inspection alone is not integrity verification.
 ## Member and Verify budgets
 
 The read/Verify adapters reuse the existing native decoders for the 14
-single-file format families. They enforce a 256 MiB physical read budget
-per decoder invocation (plus bounded ZIP catalog preflight), 128 MiB decoded
+single-file format families. A shared native source ledger enforces a hard
+256 MiB budget per request for bytes returned by positional descriptor reads,
+including signature detection, preflight, probes, decoder reads and re-reads.
+Independent cursors share the ledger; they never move the borrowed descriptor
+offset. Exact EOF at the budget is valid; additional required bytes are not.
+A decoder cannot turn a refused read into success. The initial extent bounds
+reads, and a premature EOF is a typed failure rather than a shorter archive.
+This is not a bound on storage-device read amplification, decoder CPU or
+combined process memory. Separate decoded budgets apply: 128 MiB decoded
 per member, 256 MiB decoded total (plus bounded TAR framing allowance),
 and the existing bounded metadata/workspace policies. Member output is
 limited to the requested bound and 16 MiB; the text editor requests at most
@@ -163,7 +180,9 @@ worker reply or logs.
 The isolated UID has no application data or elevation privileges, and
 application startup skips settings, caches, task/log/elevation initialization.
 Descriptor identity comparison detects ordinary concurrent changes but does
-not authenticate immutable file contents. Timeout, unbind and cancellation
+not authenticate immutable file contents. Positional reads preserve the
+descriptor cursor and a pinned initial extent, not an immutable snapshot of
+data written in place. Timeout, unbind and cancellation
 terminate only the isolated worker. No new Android permission is requested.
 
 ## Isolated Sift search
@@ -178,8 +197,9 @@ checks identity before returning the combined result; a physical source
 change cannot be silently treated as an authoritative search result.
 
 An isolated search request retains at most 16,384 entries, 1 MiB of index
-names and 16 content terms; it limits decoded payload to 64 MiB and physical
-reads to approximately 256 MiB with format-specific metadata admission.
+names and 16 content terms; it limits decoded payload to 64 MiB and shares
+the exact 256 MiB source-read ledger with the initial format admission and
+decoder. Metadata and content passes remain separately bounded requests.
 The JNI result goes directly into the bounded shared-memory mapping.
 The app validates every report field, including cardinality, name lengths,
 visibility, requested index/match counts and decoded-byte accounting, using

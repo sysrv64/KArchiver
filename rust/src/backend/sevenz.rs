@@ -600,9 +600,9 @@ fn open_streaming_from_file(
     open_streaming_from_source(source, probe_file, pw, have_password, limits, false)
 }
 
-fn open_streaming_from_source(
+fn open_streaming_from_source<R: Read + Seek>(
     mut source: SevenZSource,
-    probe_file: Option<File>,
+    probe_file: Option<R>,
     pw: Password,
     have_password: bool,
     limits: Option<&Limits>,
@@ -638,23 +638,9 @@ fn open_streaming_from_source(
             return map_open_err_pw(e, have_password);
         }
         if let Some(pf) = probe_file {
-            let encrypted_header = {
-                #[cfg(feature = "isolated-zip-inspection")]
-                if isolated {
-                    probe_encrypted_header(
-                        BufReader::with_capacity(
-                            IO_BUF_CAP,
-                            super::inspection::InspectionReader::new(pf),
-                        ),
-                        limits,
-                        true,
-                    )
-                } else {
-                    probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits, false)
-                }
-                #[cfg(not(feature = "isolated-zip-inspection"))]
-                probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits, false)
-            };
+            let encrypted_header = probe_encrypted_header(
+                BufReader::with_capacity(IO_BUF_CAP, pf), limits, isolated
+            );
             if encrypted_header {
                 return if have_password {
                     ArchiveError::wrong_password("incorrect password")
@@ -2581,21 +2567,17 @@ pub fn list_detailed_from_file(file: File, password: Option<&str>) -> Result<Pre
 
 #[cfg(feature = "isolated-zip-inspection")]
 fn open_inspection_archive(
-    file: File,
+    file: super::inspection::InspectionReader,
     password: Option<&str>,
     limits: &Limits,
 ) -> Result<(StreamingArchive<SevenZSource>, bool)> {
-    use super::inspection::InspectionReader;
     set_last_kdf_notice(None);
     let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
         Some(p) => password_of(p),
         None => (Password::new(""), false),
     };
-    let probe_file = file.try_clone().ok();
-    let source = SevenZSource::Inspection(BufReader::with_capacity(
-        IO_BUF_CAP,
-        InspectionReader::new(file),
-    ));
+    let probe_file = Some(file.clone());
+    let source = SevenZSource::Inspection(BufReader::with_capacity(IO_BUF_CAP, file));
     let reader =
         open_streaming_from_source(source, probe_file, pw, have_password, Some(limits), true)?;
     if reader.has_skipped_entries() {
@@ -2606,7 +2588,7 @@ fn open_inspection_archive(
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     password: Option<&str>,
     budget: &mut super::inspection::CatalogBudget,
 ) -> Result<PreviewListing> {
@@ -2620,13 +2602,13 @@ pub(crate) fn inspect_from_file(
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_read_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     entry_name: &str,
     password: Option<&str>,
     max_bytes: u64,
     limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let compressed = file.metadata()?.len();
+    let compressed = file.metadata().len();
     let (archive, have_password) = open_inspection_archive(file, password, limits)?;
     let target = trim_name(&sanitize_entry_name(entry_name)?);
     let mut found = None;
@@ -2694,11 +2676,11 @@ pub(crate) fn inspect_read_from_file(
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_test_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     password: Option<&str>,
     limits: &Limits,
 ) -> Result<TestReport> {
-    let compressed = file.metadata()?.len();
+    let compressed = file.metadata().len();
     let (archive, have_password) = open_inspection_archive(file, password, limits)?;
     test_with_archive(archive, compressed, limits, have_password)
 }

@@ -78,48 +78,41 @@ struct Report {
     scanned_bytes: u64,
 }
 
-/// Count actual source bytes read, even when a decoder revisits a file
-/// region. Legacy Sift keeps its current per-format budget policy.
-struct PhysicalInput {
-    file: File,
-    remaining: Option<u64>,
+/// Legacy scans own an ordinary File. Isolated scans carry the same metered
+/// cursor from format detection through the final decoder read.
+enum PhysicalInput {
+    Ordinary(File),
+    #[cfg(feature = "isolated-zip-inspection")]
+    Isolated(crate::backend::inspection::InspectionReader),
 }
 
 impl PhysicalInput {
-    fn new(file: File, isolated: bool) -> Self {
-        Self {
-            file,
-            // Leave space for the small common descriptor/header preflight.
-            remaining: isolated.then_some(ISOLATED_PHYSICAL_BYTES - MIB),
-        }
-    }
-
     fn metadata(&self) -> io::Result<std::fs::Metadata> {
-        self.file.metadata()
+        match self {
+            Self::Ordinary(file) => file.metadata(),
+            #[cfg(feature = "isolated-zip-inspection")]
+            Self::Isolated(file) => Ok(file.metadata().clone()),
+        }
     }
 }
 
 impl Read for PhysicalInput {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Some(remaining) = &mut self.remaining else {
-            return self.file.read(buf);
-        };
-        if buf.is_empty() {
-            return Ok(0);
+        match self {
+            Self::Ordinary(file) => file.read(buf),
+            #[cfg(feature = "isolated-zip-inspection")]
+            Self::Isolated(file) => file.read(buf),
         }
-        if *remaining == 0 {
-            return Err(crate::io_util::limit_error());
-        }
-        let ask = buf.len().min(*remaining as usize);
-        let read = self.file.read(&mut buf[..ask])?;
-        *remaining -= read as u64;
-        Ok(read)
     }
 }
 
 impl Seek for PhysicalInput {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.file.seek(pos)
+        match self {
+            Self::Ordinary(file) => file.seek(pos),
+            #[cfg(feature = "isolated-zip-inspection")]
+            Self::Isolated(file) => file.seek(pos),
+        }
     }
 }
 
@@ -474,7 +467,14 @@ pub(crate) fn scan_file(
     cancelled: &AtomicBool,
     may_cache: bool,
 ) -> Result<String> {
-    let report = scan_report(file, name_hint, request, cancelled, may_cache, None)?;
+    let report = scan_report(
+        PhysicalInput::Ordinary(file),
+        name_hint,
+        request,
+        cancelled,
+        may_cache,
+        None,
+    )?;
     serde_json::to_string(&report).map_err(ArchiveError::backend)
 }
 
@@ -497,7 +497,16 @@ pub fn scan_isolated_fd(
         return Err(ArchiveError::limit("Sift isolated request/result size"));
     }
     let (file, format, _) = crate::backend::inspection::prepare(fd, name_hint, &[])?;
-    let report = scan_report(file, name_hint, request, cancelled, false, Some(format))?;
+    let report = file.run(|file| {
+        scan_report(
+            PhysicalInput::Isolated(file),
+            name_hint,
+            request,
+            cancelled,
+            false,
+            Some(format),
+        )
+    })?;
     // serde_json writes directly to the exclusively owned mapping. No second
     // result-sized String or Vec is allocated. The caller sees only success,
     // never the partial JSON accumulated on an undersized output buffer.
@@ -522,7 +531,7 @@ pub fn scan_isolated_fd(
 }
 
 fn scan_report(
-    mut file: File,
+    mut file: PhysicalInput,
     name_hint: &str,
     request: &str,
     cancelled: &AtomicBool,

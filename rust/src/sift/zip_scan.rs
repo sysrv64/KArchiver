@@ -11,7 +11,7 @@ fn le32(b: &[u8], i: usize) -> u32 {
 fn le64(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
 }
-fn preflight(file: &mut File, len: u64, strict: bool) -> Result<(u64, u64, u64)> {
+fn preflight<R: Read + Seek>(file: &mut R, len: u64, strict: bool) -> Result<(u64, u64, u64)> {
     // ZIP's reader searches a 64 KiB comment plus the end record (one extra
     // byte beyond the maximum legal comment). Inspect its entire window in
     // the strict worker route to exclude alternative end-record candidates.
@@ -93,7 +93,7 @@ fn preflight(file: &mut File, len: u64, strict: bool) -> Result<(u64, u64, u64)>
 }
 
 struct Gated<'a> {
-    file: File,
+    file: PhysicalInput,
     left: u64,
     cancelled: &'a AtomicBool,
 }
@@ -121,10 +121,14 @@ impl Seek for Gated<'_> {
 }
 
 fn parse_index(
-    mut file: File,
+    mut file: PhysicalInput,
     len: u64,
     cx: &Context<'_>,
-) -> Result<(File, std::sync::Arc<zip::read::ZipArchiveMetadata>, usize)> {
+) -> Result<(
+    PhysicalInput,
+    std::sync::Arc<zip::read::ZipArchiveMetadata>,
+    usize,
+)> {
     let (count, offset, end) = preflight(&mut file, len, cx.isolated)?;
     let verifier = verify_catalog(file, count, offset, end, cx.isolated, || cx.check())?;
     let input = BufReader::with_capacity(
@@ -153,14 +157,14 @@ fn parse_index(
 
 /// Bounds central-directory metadata before the existing ZIP decoder can
 /// allocate based on record counts. It is shared with the isolated worker.
-fn verify_catalog(
-    mut file: File,
+fn verify_catalog<R: Read + Seek>(
+    mut file: R,
     count: u64,
     offset: u64,
     end: u64,
     strict: bool,
     mut check: impl FnMut() -> Result<()>,
-) -> Result<BufReader<File>> {
+) -> Result<BufReader<R>> {
     file.seek(SeekFrom::Start(offset))?;
     let mut verifier = BufReader::with_capacity(32 * 1024, file);
     let mut cursor = offset;
@@ -192,8 +196,10 @@ fn verify_catalog(
 }
 
 #[cfg(feature = "isolated-zip-inspection")]
-pub(crate) fn admit_inspection(mut file: File) -> Result<(File, u64, u64)> {
-    let length = file.metadata()?.len();
+pub(crate) fn admit_inspection(
+    mut file: crate::backend::inspection::InspectionReader,
+) -> Result<(crate::backend::inspection::InspectionReader, u64, u64)> {
+    let length = file.metadata().len();
     let (count, offset, end) = preflight(&mut file, length, true)?;
     let verifier = verify_catalog(
         file,
@@ -218,7 +224,7 @@ struct Stamp {
     ctime: (i64, i64),
 }
 impl Stamp {
-    fn read(file: &File, hint: &str) -> Option<Self> {
+    fn read(file: &PhysicalInput, hint: &str) -> Option<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -262,7 +268,12 @@ fn insert(key: Stamp, metadata: Meta, weight: usize) {
     }
     cache.push_back((key, metadata, weight));
 }
-pub(super) fn scan(file: File, len: u64, hint: Option<&str>, cx: &mut Context<'_>) -> Result<()> {
+pub(super) fn scan(
+    file: PhysicalInput,
+    len: u64,
+    hint: Option<&str>,
+    cx: &mut Context<'_>,
+) -> Result<()> {
     let stamp = hint.and_then(|h| Stamp::read(&file, h));
     let (file, md) = if let Some(hit) = stamp.as_ref().and_then(lookup) {
         (file, hit)

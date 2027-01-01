@@ -47,7 +47,7 @@ jobs:
         working-directory: rust
         run: |
           cargo clippy --locked --features isolated-zip-inspection --all-targets -- -D warnings
-          cargo test --locked --features isolated-zip-inspection --test isolated_inspection --test isolated_operations --test isolated_sift --test sift_contract
+          cargo test --locked --features isolated-zip-inspection --lib --test isolated_inspection --test isolated_operations --test isolated_sift --test sift_contract
 
       - name: Build disposable beta and its instrumentation
         run: |
@@ -55,6 +55,7 @@ jobs:
           ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest \
             :app:testDebugUnitTest \
             --tests '*ArchiveInspection*Test' \
+            --tests '*ArchiveWorkerLifetimeTest' \
             --tests '*ZipInspectionPolicyTest' \
             --tests '*IsolatedArchiveSourcePolicyTest' \
             --tests '*IsolatedPreviewPresentationTest' \

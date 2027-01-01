@@ -9,7 +9,6 @@
 use super::folder_capture::{FOLDER_LIMIT, FolderCapture};
 use super::{Context, MAX_ENTRIES, MIB, PhysicalInput};
 use crate::{ArchiveError, Format, Result};
-use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -26,7 +25,7 @@ use zesven::format::{
 const HEADER_LIMIT: u64 = 4 * MIB;
 const DICT_LIMIT: u64 = 16 * MIB;
 
-pub(super) fn scan(file: File, format: Format, cx: &mut Context<'_>) -> Result<()> {
+pub(super) fn scan(file: PhysicalInput, format: Format, cx: &mut Context<'_>) -> Result<()> {
     match format {
         Format::SevenZ => sevenz(file, cx),
         Format::Rar => rar(file, cx),
@@ -227,8 +226,7 @@ fn header(file: &mut PhysicalInput, cx: &Context<'_>) -> Result<(StartHeader, Ar
     Ok((start, hdr))
 }
 
-fn sevenz(file: File, cx: &mut Context<'_>) -> Result<()> {
-    let mut file = PhysicalInput::new(file, cx.isolated);
+fn sevenz(mut file: PhysicalInput, cx: &mut Context<'_>) -> Result<()> {
     let (start, hdr) = header(&mut file, cx)?;
     let folders = hdr.folders();
     let mut layout: Vec<Vec<(usize, bool)>> = (0..folders.len()).map(|_| Vec::new()).collect();
@@ -480,7 +478,7 @@ fn rar_options(
         .with_cancellation(token)
 }
 
-fn rar(file: File, cx: &mut Context<'_>) -> Result<()> {
+fn rar(file: PhysicalInput, cx: &mut Context<'_>) -> Result<()> {
     let token = rars::ReadCancellation::new();
     let cancelled = cx.cancelled;
     // Bridge the external flag into the decoder's native polling token. This
@@ -510,9 +508,13 @@ fn rar(file: File, cx: &mut Context<'_>) -> Result<()> {
     })
 }
 
-fn rar_inner(file: File, cx: &mut Context<'_>, token: &rars::ReadCancellation) -> Result<()> {
+fn rar_inner(
+    file: PhysicalInput,
+    cx: &mut Context<'_>,
+    token: &rars::ReadCancellation,
+) -> Result<()> {
     let archive = rars::ArchiveReader::read_reader_with_options(
-        PhysicalInput::new(file, cx.isolated),
+        file,
         rar_options(token, cx.member_limit(), cx.total_left()),
     )
     .map_err(rerr)?;
@@ -633,7 +635,7 @@ mod tests {
     use std::path::Path;
 
     fn report(path: &Path, query: &str) -> Value {
-        let file = File::open(path).unwrap();
+        let file = std::fs::File::open(path).unwrap();
         let cancel = AtomicBool::new(false);
         serde_json::from_str(
             &super::super::scan_json(file, path.to_str().unwrap(), query, &cancel).unwrap(),

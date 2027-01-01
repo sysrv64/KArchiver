@@ -6,6 +6,7 @@ use karchiver_rs::{
     sift::{MAX_ISOLATED_QUERY_BYTES, scan_isolated_fd, scan_json},
 };
 use serde_json::{Value, json};
+use std::io::{Seek, SeekFrom};
 use std::{
     fs::{File, OpenOptions},
     io::{Cursor, Write},
@@ -63,12 +64,14 @@ fn ordinary_zip_tar_and_7z_match_the_existing_scanner() {
         let path = temp.path().join(&hint);
         fixture(&path);
         let original = std::fs::read(&path).unwrap();
-        let file = File::open(&path).unwrap();
+        let mut file = File::open(&path).unwrap();
+        file.seek(SeekFrom::Start(5)).unwrap();
         let cancel = AtomicBool::new(false);
         let request = json!({"needles":["привет", "alpha"], "includeIndex":true}).to_string();
         let mut output = vec![0; 64 * 1024];
         let bytes =
             scan_isolated_fd(file.as_raw_fd(), &hint, &request, &cancel, &mut output).unwrap();
+        assert_eq!(file.stream_position().unwrap(), 5, "{hint} Sift cursor");
         let isolated: Value = serde_json::from_slice(&output[..bytes]).unwrap();
         let ordinary: Value = serde_json::from_str(
             &scan_json(File::open(&path).unwrap(), &hint, &request, &cancel).unwrap(),
@@ -157,12 +160,14 @@ fn ordinary_compressed_tar_single_stream_and_rar_fixtures_match() {
         )
         .unwrap();
         let original = std::fs::read(&path).unwrap();
-        let file = File::open(&path).unwrap();
+        let mut file = File::open(&path).unwrap();
+        file.seek(SeekFrom::Start(5)).unwrap();
         let cancel = AtomicBool::new(false);
         let request = json!({"needles":["привет", "alpha"], "includeIndex":true}).to_string();
         let mut output = vec![0; 64 * 1024];
         let bytes = scan_isolated_fd(file.as_raw_fd(), &hint, &request, &cancel, &mut output)
             .unwrap_or_else(|error| panic!("{format:?}: {error}"));
+        assert_eq!(file.stream_position().unwrap(), 5, "{hint} Sift cursor");
         let isolated: Value = serde_json::from_slice(&output[..bytes]).unwrap();
         let ordinary: Value = serde_json::from_str(
             &scan_json(File::open(&path).unwrap(), &hint, &request, &cancel).unwrap(),

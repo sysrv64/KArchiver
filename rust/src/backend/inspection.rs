@@ -4,8 +4,7 @@
 //! existing format backends remain the parsing authority. This layer supplies
 //! stricter resource admission and a small binary result for the worker IPC.
 
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 
 use super::{PreviewEntry, PreviewListing};
 use crate::error::{ArchiveError, Result};
@@ -137,50 +136,8 @@ impl CatalogBudget {
     }
 }
 
-/// Count every physical read despite seeks; a limit is an error rather than
-/// EOF. The outer worker also has an independent hard deadline.
-pub(crate) struct InspectionReader {
-    file: File,
-    remaining: u64,
-}
-
-impl InspectionReader {
-    pub(crate) fn new(file: File) -> Self {
-        Self {
-            file,
-            remaining: MAX_READ_BYTES,
-        }
-    }
-}
-
-impl Read for InspectionReader {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() {
-            return Ok(0);
-        }
-        if io_util::is_cancelled() {
-            return Err(io_util::cancel_error());
-        }
-        if self.remaining == 0 {
-            return Err(io_util::limit_error());
-        }
-        let amount = out
-            .len()
-            .min(self.remaining.min(usize::MAX as u64) as usize);
-        let count = self.file.read(&mut out[..amount])?;
-        self.remaining -= count as u64;
-        Ok(count)
-    }
-}
-
-impl Seek for InspectionReader {
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        if io_util::is_cancelled() {
-            return Err(io_util::cancel_error());
-        }
-        self.file.seek(pos)
-    }
-}
+mod reader;
+pub(crate) use reader::InspectionReader;
 
 fn valid_name_hint(name: &str) -> bool {
     !name.is_empty()
@@ -240,7 +197,7 @@ pub(crate) fn prepare<'a>(
     fd: i32,
     name_hint: &str,
     password: &'a [u8],
-) -> Result<(File, Format, Option<&'a str>)> {
+) -> Result<(InspectionReader, Format, Option<&'a str>)> {
     if !valid_name_hint(name_hint) {
         return Err(ArchiveError::invalid("invalid inspection name hint"));
     }
@@ -254,11 +211,13 @@ pub(crate) fn prepare<'a>(
             "multipart descriptor inspection".into(),
         ));
     }
-    let mut file = read_only_file(fd)?;
-    let head = io_util::read_head_from_reader(&mut file)?;
-    file.seek(SeekFrom::Start(0))?;
-    let format = format::detect_from_head(&head, Some(name_hint))?;
-    validate_compressor_magic(format, &head)?;
+    let file = read_only_file(fd)?;
+    let format = file.clone().run(|mut probe| {
+        let head = io_util::read_head_from_reader(&mut probe)?;
+        let format = format::detect_from_head(&head, Some(name_hint))?;
+        validate_compressor_magic(format, &head)?;
+        Ok(format)
+    })?;
     Ok((file, format, (!pw.is_empty()).then_some(pw)))
 }
 
@@ -267,7 +226,7 @@ pub fn inspect_fd(fd: i32, name_hint: &str, password: &[u8], output: &mut [u8]) 
     let mut budget = CatalogBudget::new(output.len())?;
     let (file, format, password) = prepare(fd, name_hint, password)?;
     let _hint = NameHintGuard::new(Some(name_hint.to_owned()));
-    let listing = match format {
+    let listing = file.run(|file| match format {
         Format::Zip => {
             super::zip::inspect_from_file(file, password.map(str::as_bytes), &mut budget)
         }
@@ -279,7 +238,8 @@ pub fn inspect_fd(fd: i32, name_hint: &str, password: &[u8], output: &mut [u8]) 
             super::tar::inspect_from_file(file, f, &tar_limits(), &mut budget)
         }
         f if f.is_single_stream() && password.is_none() => {
-            let listing = super::single::list_detailed_from_file(file, f)?;
+            let listing =
+                super::single::list_detailed_from_metadata(Some(file.metadata().clone()))?;
             for entry in &listing.entries {
                 budget.check(entry)?;
             }
@@ -288,7 +248,7 @@ pub fn inspect_fd(fd: i32, name_hint: &str, password: &[u8], output: &mut [u8]) 
         _ => Err(ArchiveError::Unsupported(
             "password is not supported by this format".into(),
         )),
-    }?;
+    })?;
     write_listing(&listing, output)
 }
 
@@ -316,7 +276,7 @@ pub fn inspect_operation_fd(
     let (file, format, password) = prepare(fd, name_hint, password)?;
     let _hint = NameHintGuard::new(Some(name_hint.to_owned()));
     let limits = operation_limits();
-    let data = match operation {
+    let data = file.run(|file| match operation {
         OP_MEMBER => match format {
             Format::Zip => super::zip::inspect_read_from_file(
                 file,
@@ -344,7 +304,7 @@ pub fn inspect_operation_fd(
             _ => Err(ArchiveError::Unsupported(
                 "password is not supported by this format".into(),
             )),
-        }?,
+        },
         OP_VERIFY => {
             let _diagnostics = DiagnosticGuard::enter();
             let report = match format {
@@ -365,10 +325,10 @@ pub fn inspect_operation_fd(
                     "password is not supported by this format".into(),
                 )),
             }?;
-            encode_report(report, max_bytes as usize)?
+            encode_report(report, max_bytes as usize)
         }
         _ => unreachable!("operation validated"),
-    };
+    })?;
     io_util::check_cancelled()?;
     if data.len() as u64 > max_bytes {
         return Err(ArchiveError::limit("inspection operation result"));
@@ -449,14 +409,17 @@ fn encode_report(report: super::TestReport, max: usize) -> Result<Vec<u8>> {
     Ok(output.bytes)
 }
 
-fn read_only_file(fd: i32) -> Result<File> {
+fn read_only_file(fd: i32) -> Result<InspectionReader> {
     #[cfg(any(target_os = "android", target_os = "linux"))]
     {
         if fd < 0 {
             return Err(ArchiveError::invalid("invalid inspection descriptor"));
         }
-        // SAFETY: F_GETFL only queries the inherited descriptor status.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        use std::os::fd::AsRawFd;
+        let file = io_util::clone_raw_fd(fd)?;
+        // Validate the owned descriptor, not the integer supplied by JNI.
+        // SAFETY: F_GETFL does not mutate the open file description.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
         if flags < 0
             || flags & libc::O_ACCMODE != libc::O_RDONLY
             || flags & (libc::O_APPEND | libc::O_PATH) != 0
@@ -465,14 +428,13 @@ fn read_only_file(fd: i32) -> Result<File> {
                 "inspection descriptor must be read-only",
             ));
         }
-        let mut file = io_util::clone_raw_fd(fd)?;
-        if !file.metadata()?.is_file() {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
             return Err(ArchiveError::security(
                 "inspection descriptor must name a regular file",
             ));
         }
-        file.seek(SeekFrom::Start(0))?;
-        Ok(file)
+        Ok(InspectionReader::new(file, metadata, MAX_READ_BYTES))
     }
     #[cfg(not(any(target_os = "android", target_os = "linux")))]
     {

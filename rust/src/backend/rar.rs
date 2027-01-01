@@ -2462,15 +2462,12 @@ fn inspection_options<'a>(
 
 #[cfg(feature = "isolated-zip-inspection")]
 fn open_inspection_archive(
-    file: File,
+    file: super::inspection::InspectionReader,
     options: ArchiveReadOptions<'_>,
     have_password: bool,
 ) -> Result<rars::Archive> {
-    let archive = ArchiveReader::read_reader_with_options(
-        super::inspection::InspectionReader::new(file),
-        options,
-    )
-    .map_err(|e| map_err(e, have_password))?;
+    let archive = ArchiveReader::read_reader_with_options(file, options)
+        .map_err(|e| map_err(e, have_password))?;
     if archive.is_volume() {
         return Err(ArchiveError::Unsupported("multipart RAR inspection".into()));
     }
@@ -2479,7 +2476,7 @@ fn open_inspection_archive(
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     password: Option<&[u8]>,
     budget: &mut super::inspection::CatalogBudget,
 ) -> Result<PreviewListing> {
@@ -2516,13 +2513,13 @@ fn trim_rar_name(value: &str) -> String {
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_read_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     entry_name: &str,
     password: Option<&[u8]>,
     max_bytes: u64,
     limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let compressed = file.metadata()?.len();
+    let compressed = file.metadata().len();
     let target = trim_rar_name(&sanitize_entry_name(entry_name)?);
     let have_password = password.is_some_and(|p| !p.is_empty());
     let (cancel, _guard) = scoped_read_cancellation();
@@ -2584,11 +2581,11 @@ pub(crate) fn inspect_read_from_file(
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_test_from_file(
-    file: File,
+    file: super::inspection::InspectionReader,
     password: Option<&[u8]>,
     limits: &Limits,
 ) -> Result<TestReport> {
-    let compressed = file.metadata()?.len();
+    let compressed = file.metadata().len();
     let have_password = password.is_some_and(|p| !p.is_empty());
     let (cancel, _guard) = scoped_read_cancellation();
     let mut state = LimitState::new(limits);
