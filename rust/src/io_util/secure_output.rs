@@ -331,6 +331,7 @@ pub(super) struct Stage {
     published: bool,
     root: Option<Root>,
     sealed: RefCell<Option<OutputStamp>>,
+    pending_mtime_ms: std::cell::Cell<u64>,
 }
 
 impl Stage {
@@ -366,6 +367,7 @@ impl Stage {
                         published: false,
                         root: root.cloned(),
                         sealed: RefCell::new(None),
+                        pending_mtime_ms: std::cell::Cell::new(0),
                     };
                     return Ok((stage, file, initial));
                 }
@@ -402,18 +404,14 @@ impl Stage {
     pub(super) fn set_metadata(&self, file: &File, millis: u64) -> Result<()> {
         self.check_stage_metadata(&file.metadata()?)?;
         // Android's emulated storage may flush dirty data when the writer is
-        // closed. Finish the data writeback before restoring an archived mtime,
-        // so the subsequent close does not overwrite our finished-stage stamp.
-        // Leave untimestamped entries and other platforms on their existing path.
+        // closed, or disagree between an open writer fd's fstat and a later
+        // O_PATH stat after futimens. Flush before sealing and defer restoring
+        // any archived mtime until after the sealed stage stamp is verified in
+        // publish().
         #[cfg(target_os = "android")]
-        if millis != 0 {
-            file.sync_all()?;
-        }
+        file.sync_all()?;
         set_fd_mode(file, FILE_MODE)?;
-        if millis != 0 {
-            // Preserve existing best-effort timestamp behavior.
-            let _ = file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(millis));
-        }
+        self.pending_mtime_ms.set(millis);
         let _ = self
             .sealed
             .replace(Some(OutputStamp::from_metadata(&file.metadata()?)));
@@ -429,7 +427,7 @@ impl Stage {
         let md = stat_at(&parent, &self.temp_name)?
             .ok_or_else(|| ArchiveError::security("extraction stage disappeared"))?;
         self.check_stage_metadata(&md)?;
-        let stamp = OutputStamp::from_metadata(&md);
+        let mut stamp = OutputStamp::from_metadata(&md);
         let sealed = self.sealed.borrow();
         if sealed.as_ref().is_some_and(|expected| *expected != stamp)
             || (self.root.is_some() && sealed.is_none())
@@ -447,6 +445,25 @@ impl Stage {
             )));
         }
         drop(sealed);
+        let mtime_ms = self.pending_mtime_ms.get();
+        if mtime_ms != 0
+            && let Ok(opened) = open_at(
+                &parent,
+                &self.temp_name,
+                libc::O_RDONLY | libc::O_NOFOLLOW,
+                0,
+            )
+            && self.check_stage_metadata(&opened.metadata()?).is_ok()
+        {
+            // Preserve existing best-effort timestamp behavior.
+            let _ =
+                opened.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms));
+            drop(opened);
+            if let Some(updated) = stat_at(&parent, &self.temp_name)? {
+                self.check_stage_metadata(&updated)?;
+                stamp = OutputStamp::from_metadata(&updated);
+            }
+        }
         let leaf = dest
             .file_name()
             .ok_or_else(|| ArchiveError::invalid("entry has no name"))?;
