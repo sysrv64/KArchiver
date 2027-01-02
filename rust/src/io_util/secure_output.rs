@@ -401,6 +401,14 @@ impl Stage {
 
     pub(super) fn set_metadata(&self, file: &File, millis: u64) -> Result<()> {
         self.check_stage_metadata(&file.metadata()?)?;
+        // Android's emulated storage may flush dirty data when the writer is
+        // closed. Finish the data writeback before restoring an archived mtime,
+        // so the subsequent close does not overwrite our finished-stage stamp.
+        // Leave untimestamped entries and other platforms on their existing path.
+        #[cfg(target_os = "android")]
+        if millis != 0 {
+            file.sync_all()?;
+        }
         set_fd_mode(file, FILE_MODE)?;
         if millis != 0 {
             // Preserve existing best-effort timestamp behavior.
@@ -426,9 +434,17 @@ impl Stage {
         if sealed.as_ref().is_some_and(|expected| *expected != stamp)
             || (self.root.is_some() && sealed.is_none())
         {
-            return Err(ArchiveError::security(
-                "extraction stage changed after writing",
-            ));
+            // Distinguish a missing seal, length mismatch, and timestamp mismatch
+            // without changing the comparison or logging paths or file contents.
+            let detail = match sealed.as_ref() {
+                None => "missing seal",
+                Some(expected) if expected.len != stamp.len => "size mismatch",
+                Some(expected) if expected.modified != stamp.modified => "mtime mismatch",
+                Some(_) => "identity mismatch",
+            };
+            return Err(ArchiveError::security(format!(
+                "extraction stage changed after writing ({detail})"
+            )));
         }
         drop(sealed);
         let leaf = dest

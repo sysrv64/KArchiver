@@ -74,6 +74,28 @@ class RustArchiveInstrumentedTest {
     }
 
     @Test
+    fun extractTimestampedTarOnEmulatedStorageKeepsDataAndMtime() {
+        val archive = File(externalWorkDir, "timestamped.tar")
+        val payload = ByteArray(256 * 1024 + 17) { (it % 251).toByte() }
+        FileOutputStream(archive).use { out ->
+            writeTarEntry(out, "timestamped.bin", payload, typeFlag = '0'.code.toByte())
+            out.write(ByteArray(1024))
+        }
+
+        // Timestamp restoration remains best effort on filesystems that do not
+        // support it. Probe the same volume with the fixture's exact mtime.
+        val expectedMtime = 1_700_000_000_000L
+        val probe = File(externalWorkDir, "mtime_probe").apply { writeText("probe") }
+        val supportsMtime = probe.setLastModified(expectedMtime) &&
+            probe.lastModified() == expectedMtime
+        val dest = File(externalWorkDir, "out_timestamped")
+        assertEquals(RustBridge.CODE_OK, RustBridge.extract(1054L, archive.absolutePath, dest.absolutePath))
+        val extracted = File(dest, "timestamped.bin")
+        assertTrue(payload.contentEquals(extracted.readBytes()))
+        if (supportsMtime) assertEquals(expectedMtime, extracted.lastModified())
+    }
+
+    @Test
     fun extractTarWithRelativeSymlinkOnEmulatedStorageDoesNotCrash() {
         // Build a POSIX ustar TAR containing a regular file + a safe relative symlink.
         // On Android FUSE / emulated storage, symlink(2) fails with EPERM/EOPNOTSUPP;

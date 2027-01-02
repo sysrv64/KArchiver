@@ -2186,6 +2186,26 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
+    fn pinned_stage_preserves_archived_mtime_after_writer_close() {
+        let base = tempfile::tempdir().unwrap();
+        let root = prepare_extraction_root(base.path()).unwrap();
+        let dest = base.path().join("timestamped");
+        let bytes = vec![0x5a; IO_BUF_CAP * 2 + 17];
+        let millis = 1_700_000_000_000;
+        let (pending, mut writer) = PendingOutput::new_under(&root, &dest).unwrap();
+        writer.write_all(&bytes).unwrap();
+        pending.set_metadata(&writer, millis).unwrap();
+        drop(writer);
+        pending.commit().unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), bytes);
+        assert_eq!(
+            fs::metadata(&dest).unwrap().modified().unwrap(),
+            UNIX_EPOCH + std::time::Duration::from_millis(millis)
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
     fn checked_descent_keeps_platform_path_limit() {
         let base = tempfile::tempdir().unwrap();
         let root = prepare_extraction_root(base.path()).unwrap();
