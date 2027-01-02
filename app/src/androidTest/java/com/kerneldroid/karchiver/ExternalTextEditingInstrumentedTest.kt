@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.system.ErrnoException
 import android.system.Os
@@ -70,6 +71,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.runners.model.MultipleFailureException
 import android.app.ActivityManager
 import android.content.pm.ActivityInfo
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -113,13 +115,24 @@ class ExternalTextEditingInstrumentedTest {
 
     @After
     fun tearDown() {
-        finishTextActivities()
-        openedUris.forEach { uri ->
-            TextSessionStore.remove("uri:$uri")
-            revokeFromApp(uri)
+        val failures = mutableListOf<Throwable>()
+        fun cleanup(action: () -> Unit) {
+            try {
+                action()
+            } catch (failure: Exception) {
+                failures += failure
+            } catch (failure: AssertionError) {
+                failures += failure
+            }
         }
-        extraCleanup.forEach { it.deleteRecursively() }
-        if (::workDir.isInitialized) workDir.deleteRecursively()
+        cleanup { finishTextActivities() }
+        openedUris.distinct().forEach { uri ->
+            cleanup { TextSessionStore.remove("uri:$uri") }
+            cleanup { releaseFixtureGrant(uri) }
+        }
+        extraCleanup.forEach { file -> cleanup { assertTrue("fixture file cleanup failed: $file", file.deleteRecursively()) } }
+        if (::workDir.isInitialized) cleanup { assertTrue("fixture directory cleanup failed: $workDir", workDir.deleteRecursively()) }
+        MultipleFailureException.assertEmpty(failures)
     }
 
     private fun shell(cmd: String): String = Companion.shell(cmd)
@@ -200,15 +213,39 @@ class ExternalTextEditingInstrumentedTest {
             .putExtra(ExternalDocumentLaunchActivity.EXTRA_TARGET_PACKAGE, context.packageName)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    private fun hasReadGrant(uri: Uri): Boolean =
-        context.checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+    private fun hasGrant(uri: Uri, mode: Int): Boolean =
+        context.checkUriPermission(uri, Process.myPid(), Process.myUid(), mode) ==
             PackageManager.PERMISSION_GRANTED
 
-    private fun waitFor(timeoutMs: Long = 10_000L, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
+    private fun hasReadGrant(uri: Uri): Boolean = hasGrant(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+    private fun hasWriteGrant(uri: Uri): Boolean = hasGrant(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+
+    private fun waitFor(timeoutMs: Long = 10_000L, condition: () -> Boolean) =
+        waitForCondition("condition not met in time", timeoutMs, condition)
+
+    private fun waitForCondition(message: String, timeoutMs: Long = 10_000L, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (!condition()) {
-            assertTrue("condition not met in time", System.currentTimeMillis() < deadline)
+            assertTrue(message, SystemClock.elapsedRealtime() < deadline)
             Thread.sleep(100)
+        }
+    }
+
+    private fun releaseFixtureGrant(uri: Uri) {
+        if (!hasReadGrant(uri) && !hasWriteGrant(uri)) return
+        // Cleanup is performed by the recipient, after its editor activities finish.
+        // A MediaStore fixture can lose provider access when its row is deleted or
+        // aliased, so the external launcher may no longer be able to revoke the
+        // ownerless grant. The recipient can relinquish its own grant. Keep this
+        // scoped to this app and the per-test URI; do not clear unrelated grants.
+        context.revokeUriPermission(
+            context.packageName,
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        )
+        waitForCondition("fixture URI grant remained after cleanup: $uri") {
+            !hasReadGrant(uri) && !hasWriteGrant(uri)
         }
     }
 
@@ -222,7 +259,7 @@ class ExternalTextEditingInstrumentedTest {
         context.startActivity(
             launcherIntent(uri, ExternalDocumentLaunchActivity.REVOKE_FROM_PACKAGE, ExternalDocumentLaunchActivity.GRANT_READ)
         )
-        waitFor { !hasReadGrant(uri) }
+        waitForCondition("external fixture did not revoke URI grant: $uri") { !hasReadGrant(uri) }
     }
 
     private fun launchThroughChooserLikeIntent(uri: Uri, mime: String, grant: String = ExternalDocumentLaunchActivity.GRANT_READ) {
@@ -963,6 +1000,26 @@ class ExternalTextEditingInstrumentedTest {
         assertTrue(file.delete())
         Thread.sleep(500)
         assertFalse(file.exists())
+    }
+
+    @Test
+    fun recipientCleanupReleasesDeletedMediaGrantWithoutTouchingOtherGrants() {
+        val file = File(workDir, "cleanup-deleted.txt").apply { writeText("delete me") }
+        val uri = indexedDocument(file)
+        val otherFile = File(workDir, "cleanup-control.txt").apply { writeText("keep me") }
+        val other = indexedDocument(otherFile)
+        grantToApp(uri)
+        grantToApp(other)
+        assertTrue(file.delete())
+
+        releaseFixtureGrant(uri)
+        assertFalse(hasReadGrant(uri))
+        assertFalse(hasWriteGrant(uri))
+        assertTrue("cleanup revoked an unrelated fixture", hasReadGrant(other))
+        assertEquals("keep me", otherFile.readText())
+        releaseFixtureGrant(uri) // Already released: cleanup is idempotent.
+        releaseFixtureGrant(other)
+        assertFalse(hasReadGrant(other))
     }
 
     @Test
